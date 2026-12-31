@@ -1,0 +1,392 @@
+/// Python Pickle binary serializer supporting Protocols 2, 3, 4, and 5.
+///
+/// Automatically picks the most compact opcode for integers (`BININT1`, `BININT2`,
+/// `BININT`, minimal-width `LONG1`/`LONG4`), strings (`SHORT_BINUNICODE` on v4+,
+/// `BINUNICODE`, `BINUNICODE8`), bytes (`SHORT_BINBYTES`/`BINBYTES`/`BINBYTES8` on v3+,
+/// `_codecs.encode(..., "latin1")` on v2), tuples (`EMPTY_TUPLE`, `TUPLE1..3`, `TUPLE`),
+/// batched `APPENDS`/`SETITEMS`/`ADDITEMS`, exact Protocol 4/5 `FRAME` length backpatching,
+/// and optional string memoization (`MEMOIZE` / `BINPUT` + `BINGET` / `LONG_BINGET`).
+namespace python_pickle
+
+priv struct SerState {
+    opts: SerOptions
+    str_memo: Map<str, u32>
+    next_memo_id: u32
+}
+
+priv fn SerState.new(opts: SerOptions) -> SerState {
+    SerState {
+        opts,
+        str_memo: Map.new<str, u32>(),
+        next_memo_id: 0u32,
+    }
+}
+
+/// Write a compact signed 64-bit integer using `BININT1`/`BININT2`/`BININT`/`LONG1`.
+priv fn write_i64(mut out: std.bytes.Bytes, n: i64) {
+    if n >= 0i64 && n <= 255i64 {
+        out.push_byte(OP_BININT1)
+        out.push_byte(n.to_u8())
+        return
+    }
+    if n >= 256i64 && n <= 65535i64 {
+        out.push_byte(OP_BININT2)
+        out.push_u16_le(n.to_u16())
+        return
+    }
+    if n >= -2_147_483_648i64 && n <= 2_147_483_647i64 {
+        out.push_byte(OP_BININT)
+        out.push_u32_le(n.to_i32().to_u32())
+        return
+    }
+    // Minimal signed two's-complement LE representation (5..=8 bytes)
+    let raw: u64 = n.to_u64()
+    let neg: bool = n < 0i64
+    let buf: [u8; 8] = [
+        (raw & 0xFFu64).to_u8(),
+        ((raw >> 8u64) & 0xFFu64).to_u8(),
+        ((raw >> 16u64) & 0xFFu64).to_u8(),
+        ((raw >> 24u64) & 0xFFu64).to_u8(),
+        ((raw >> 32u64) & 0xFFu64).to_u8(),
+        ((raw >> 40u64) & 0xFFu64).to_u8(),
+        ((raw >> 48u64) & 0xFFu64).to_u8(),
+        ((raw >> 56u64) & 0xFFu64).to_u8(),
+    ]
+    let len: u64 = 8u64
+    while len > 1u64 {
+        let hi: u8 = buf[len - 1u64]
+        let prev: u8 = buf[len - 2u64]
+        if neg {
+            if hi == 0xFFu8 && (prev & 0x80u8) != 0u8 {
+                len -= 1u64
+            } else {
+                break
+            }
+        } else {
+            if hi == 0x00u8 && (prev & 0x80u8) == 0u8 {
+                len -= 1u64
+            } else {
+                break
+            }
+        }
+    }
+    out.push_byte(OP_LONG1)
+    out.push_byte(len.to_u8())
+    out.push_bytes(buf[0u64..len])
+}
+
+/// Write a `Value.BigInt` (signed two's-complement LE bytes) using `LONG1` or `LONG4`.
+priv fn write_bigint(mut out: std.bytes.Bytes, raw: [u8]) fails { PickleError } {
+    let n: u64 = raw.len()
+    if n == 0u64 {
+        out.push_byte(OP_LONG1)
+        out.push_byte(0u8)
+        return
+    }
+    // Canonicalize trailing sign-extension bytes
+    let neg: bool = (raw[n - 1u64] & 0x80u8) != 0u8
+    let trimmed: u64 = n
+    while trimmed > 1u64 {
+        let hi: u8 = raw[trimmed - 1u64]
+        let prev: u8 = raw[trimmed - 2u64]
+        if neg {
+            if hi == 0xFFu8 && (prev & 0x80u8) != 0u8 {
+                trimmed -= 1u64
+            } else {
+                break
+            }
+        } else {
+            if hi == 0x00u8 && (prev & 0x80u8) == 0u8 {
+                trimmed -= 1u64
+            } else {
+                break
+            }
+        }
+    }
+    if trimmed < 256u64 {
+        out.push_byte(OP_LONG1)
+        out.push_byte(trimmed.to_u8())
+    } else if trimmed <= 0x7FFF_FFFFu64 {
+        out.push_byte(OP_LONG4)
+        out.push_u32_le(trimmed.to_u32())
+    } else {
+        fail .MemoryLimit
+    }
+    out.push_bytes(raw[0u64..trimmed])
+}
+
+/// Write a raw UTF-8 string opcode without memoization lookup.
+priv fn write_str_raw(mut out: std.bytes.Bytes, s: str, protocol: u8) fails { PickleError } {
+    let n: u64 = s.len()
+    if protocol >= 4u8 && n < 256u64 {
+        out.push_byte(OP_SHORT_BINUNICODE)
+        out.push_byte(n.to_u8())
+    } else if n <= 0xFFFF_FFFFu64 {
+        out.push_byte(OP_BINUNICODE)
+        out.push_u32_le(n.to_u32())
+    } else if protocol >= 4u8 {
+        out.push_byte(OP_BINUNICODE8)
+        out.push_u64_le(n)
+    } else {
+        fail .MemoryLimit
+    }
+    out.push_str(s)
+}
+
+priv fn write_str(mut st: SerState, mut out: std.bytes.Bytes, s: str) fails { PickleError } {
+    if st.opts.memoize_strings {
+        let existing: Option<u32> = st.str_memo.lookup(s)
+        if existing is .Some(id) {
+            if id < 256u32 {
+                out.push_byte(OP_BINGET)
+                out.push_byte(id.to_u8())
+            } else {
+                out.push_byte(OP_LONG_BINGET)
+                out.push_u32_le(id)
+            }
+            return
+        }
+        write_str_raw(mut out, s, st.opts.protocol)?
+        let id: u32 = st.next_memo_id
+        st.next_memo_id += 1u32
+        if st.opts.protocol >= 4u8 {
+            out.push_byte(OP_MEMOIZE)
+        } else if id < 256u32 {
+            out.push_byte(OP_BINPUT)
+            out.push_byte(id.to_u8())
+        } else {
+            out.push_byte(OP_LONG_BINPUT)
+            out.push_u32_le(id)
+        }
+        st.str_memo.insert(s.clone(), id)
+        return
+    }
+    write_str_raw(mut out, s, st.opts.protocol)?
+}
+
+priv fn write_bytes_val(mut out: std.bytes.Bytes, raw: [u8], protocol: u8) fails { PickleError } {
+    let n: u64 = raw.len()
+    if protocol >= 3u8 {
+        if n < 256u64 {
+            out.push_byte(OP_SHORT_BINBYTES)
+            out.push_byte(n.to_u8())
+        } else if n <= 0xFFFF_FFFFu64 {
+            out.push_byte(OP_BINBYTES)
+            out.push_u32_le(n.to_u32())
+        } else if protocol >= 4u8 {
+            out.push_byte(OP_BINBYTES8)
+            out.push_u64_le(n)
+        } else {
+            fail .MemoryLimit
+        }
+        out.push_bytes(raw)
+        return
+    }
+    // Protocol 2: _codecs.encode(latin1_str, "latin1") — 100% Py2/Py3 & serde-pickle compatible
+    out.push_byte(OP_GLOBAL)
+    out.push_str("_codecs\nencode\n")
+    let utf8_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = raw[i]
+        if b < 0x80u8 {
+            utf8_buf.push_byte(b)
+        } else {
+            let _ = utf8_buf.push_scalar(b.to_u32())
+        }
+        i += 1u64
+    }
+    let ulen: u64 = utf8_buf.len()
+    if ulen > 0xFFFF_FFFFu64 {
+        fail .MemoryLimit
+    }
+    out.push_byte(OP_BINUNICODE)
+    out.push_u32_le(ulen.to_u32())
+    out.push_bytes(utf8_buf.view_of())
+    write_str_raw(mut out, "latin1", protocol)?
+    out.push_byte(OP_TUPLE2)
+    out.push_byte(OP_REDUCE)
+}
+
+priv fn write_legacy_set(mut st: SerState, mut out: std.bytes.Bytes, items: Vec<Value>, name: str, depth: u32) fails { PickleError } {
+    out.push_byte(OP_GLOBAL)
+    if st.opts.protocol == 3u8 {
+        out.push_str("builtins\n")
+    } else {
+        out.push_str("__builtin__\n")
+    }
+    out.push_str(name)
+    out.push_byte(10u8)
+    out.push_byte(OP_EMPTY_LIST)
+    let n: u64 = items.len()
+    let i: u64 = 0u64
+    while i < n {
+        out.push_byte(OP_MARK)
+        let batch_end: u64 = if i + 1000u64 < n { i + 1000u64 } else { n }
+        while i < batch_end {
+            write_value(mut st, mut out, items[i], depth + 1u32)?
+            i += 1u64
+        }
+        out.push_byte(OP_APPENDS)
+    }
+    out.push_byte(OP_TUPLE1)
+    out.push_byte(OP_REDUCE)
+}
+
+priv fn write_value(mut st: SerState, mut out: std.bytes.Bytes, val: Value, depth: u32) fails { PickleError } {
+    if depth > 256u32 {
+        fail .RecursionLimit
+    }
+    match val {
+        .None => out.push_byte(OP_NONE),
+        .Bool(b) => out.push_byte(if b { OP_NEWTRUE } else { OP_NEWFALSE }),
+        .I64(n) => write_i64(mut out, n),
+        .BigInt(bs) => write_bigint(mut out, bs.view_of())?,
+        .F64(f) => {
+            out.push_byte(OP_BINFLOAT)
+            out.push_u64_be(std.f64.to_bits(f))
+        },
+        .Bytes(bs) => write_bytes_val(mut out, bs.view_of(), st.opts.protocol)?,
+        .String(s) => write_str(mut st, mut out, s)?,
+        .List(items) => {
+            out.push_byte(OP_EMPTY_LIST)
+            let n: u64 = items.len()
+            if n == 1u64 {
+                write_value(mut st, mut out, items[0u64], depth + 1u32)?
+                out.push_byte(OP_APPEND)
+            } else {
+                let i: u64 = 0u64
+                while i < n {
+                    out.push_byte(OP_MARK)
+                    let batch_end: u64 = if i + 1000u64 < n { i + 1000u64 } else { n }
+                    while i < batch_end {
+                        write_value(mut st, mut out, items[i], depth + 1u32)?
+                        i += 1u64
+                    }
+                    out.push_byte(OP_APPENDS)
+                }
+            }
+        },
+        .Tuple(items) => {
+            let n: u64 = items.len()
+            if n == 0u64 {
+                out.push_byte(OP_EMPTY_TUPLE)
+            } else if n == 1u64 {
+                write_value(mut st, mut out, items[0u64], depth + 1u32)?
+                out.push_byte(OP_TUPLE1)
+            } else if n == 2u64 {
+                write_value(mut st, mut out, items[0u64], depth + 1u32)?
+                write_value(mut st, mut out, items[1u64], depth + 1u32)?
+                out.push_byte(OP_TUPLE2)
+            } else if n == 3u64 {
+                write_value(mut st, mut out, items[0u64], depth + 1u32)?
+                write_value(mut st, mut out, items[1u64], depth + 1u32)?
+                write_value(mut st, mut out, items[2u64], depth + 1u32)?
+                out.push_byte(OP_TUPLE3)
+            } else {
+                out.push_byte(OP_MARK)
+                let i: u64 = 0u64
+                while i < n {
+                    write_value(mut st, mut out, items[i], depth + 1u32)?
+                    i += 1u64
+                }
+                out.push_byte(OP_TUPLE)
+            }
+        },
+        .Dict(entries) => {
+            out.push_byte(OP_EMPTY_DICT)
+            let n: u64 = entries.len()
+            if n == 1u64 {
+                write_value(mut st, mut out, entries[0u64].key, depth + 1u32)?
+                write_value(mut st, mut out, entries[0u64].value, depth + 1u32)?
+                out.push_byte(OP_SETITEM)
+            } else {
+                let i: u64 = 0u64
+                while i < n {
+                    out.push_byte(OP_MARK)
+                    let batch_end: u64 = if i + 1000u64 < n { i + 1000u64 } else { n }
+                    while i < batch_end {
+                        write_value(mut st, mut out, entries[i].key, depth + 1u32)?
+                        write_value(mut st, mut out, entries[i].value, depth + 1u32)?
+                        i += 1u64
+                    }
+                    out.push_byte(OP_SETITEMS)
+                }
+            }
+        },
+        .Set(items) => {
+            if st.opts.protocol >= 4u8 {
+                out.push_byte(OP_EMPTY_SET)
+                let n: u64 = items.len()
+                let i: u64 = 0u64
+                while i < n {
+                    out.push_byte(OP_MARK)
+                    let batch_end: u64 = if i + 1000u64 < n { i + 1000u64 } else { n }
+                    while i < batch_end {
+                        write_value(mut st, mut out, items[i], depth + 1u32)?
+                        i += 1u64
+                    }
+                    out.push_byte(OP_ADDITEMS)
+                }
+            } else {
+                write_legacy_set(mut st, mut out, items, "set", depth)?
+            }
+        },
+        .FrozenSet(items) => {
+            if st.opts.protocol >= 4u8 {
+                out.push_byte(OP_MARK)
+                let n: u64 = items.len()
+                let i: u64 = 0u64
+                while i < n {
+                    write_value(mut st, mut out, items[i], depth + 1u32)?
+                    i += 1u64
+                }
+                out.push_byte(OP_FROZENSET)
+            } else {
+                write_legacy_set(mut st, mut out, items, "frozenset", depth)?
+            }
+        },
+    }
+}
+
+/// Append a serialized Python Pickle stream for `val` into `out` using `opts`.
+/// Supports protocols `2`, `3`, `4`, and `5`; Protocol `4`/`5` emits an exact `FRAME` header.
+pub fn to_bytes_with_options(mut out: std.bytes.Bytes, val: Value, opts: SerOptions) fails { PickleError } {
+    if opts.protocol < 2u8 || opts.protocol > PROTOCOL_MAX {
+        fail .UnsupportedProtocol(opts.protocol)
+    }
+    out.push_byte(OP_PROTO)
+    out.push_byte(opts.protocol)
+    let frame_len_pos: u64 = 0u64
+    let payload_start: u64 = 0u64
+    if opts.protocol >= 4u8 {
+        out.push_byte(OP_FRAME)
+        frame_len_pos = out.len()
+        out.push_u64_le(0u64)
+        payload_start = out.len()
+    }
+    let st: SerState = SerState.new(opts)
+    write_value(mut st, mut out, val, 0u32)?
+    out.push_byte(OP_STOP)
+    if opts.protocol >= 4u8 {
+        let frame_len: u64 = out.len() - payload_start
+        out.put_u64_le(frame_len_pos, frame_len)
+    }
+}
+
+/// Append a serialized Python Pickle stream for `val` into `out` using `protocol` (`2`, `3`, `4`, or `5`).
+pub fn to_bytes(mut out: std.bytes.Bytes, val: Value, protocol: u8) fails { PickleError } {
+    to_bytes_with_options(mut out, val, SerOptions.for_protocol(protocol))?
+}
+
+/// Serialize `val` into an owned `Vec<u8>` using `opts`.
+pub fn to_vec_with_options(val: Value, opts: SerOptions) -> Vec<u8> fails { PickleError } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    to_bytes_with_options(mut out, val, opts)?
+    out.into_vec()
+}
+
+/// Serialize `val` into an owned `Vec<u8>` using `protocol` (`2`, `3`, `4`, or `5`).
+pub fn to_vec(val: Value, protocol: u8) -> Vec<u8> fails { PickleError } {
+    to_vec_with_options(val, SerOptions.for_protocol(protocol))?
+}

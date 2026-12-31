@@ -1,0 +1,313 @@
+/// Owned Python Pickle value model, zero-allocation error taxonomy, and
+/// configurable anti-DoS / serialization options.
+namespace python_pickle
+
+/// Zero-allocation error taxonomy for Python Pickle decoding and encoding.
+@derive(Copy, Eq, Show)
+pub enum PickleError {
+    /// Input buffer ended before the required opcode or argument bytes were available.
+    UnexpectedEof
+    /// Encountered an unrecognized or unsupported pickle opcode byte.
+    InvalidOpcode(u8)
+    /// Protocol version byte is outside the supported range (`0..=5` for decode, `2..=5` for encode).
+    UnsupportedProtocol(u8)
+    /// Stack had too few elements or wrong value kind for the opcode.
+    StackUnderflow
+    /// Container or stack opcode required a `MARK` (`(`), but no mark was open.
+    MissingMark
+    /// `GET`/`BINGET`/`LONG_BINGET` referenced an uninitialized or out-of-range memo slot.
+    InvalidMemoIndex(u32)
+    /// Unicode string payload or `\u`/`\U` escape was not valid UTF-8 / Unicode scalar.
+    InvalidUtf8
+    /// ASCII integer/long literal or negative binary length prefix was malformed.
+    InvalidInt
+    /// ASCII `FLOAT` literal was malformed.
+    InvalidFloat
+    /// Nesting depth exceeded `max_depth` or cyclic memo reference detected.
+    RecursionLimit
+    /// Disallowed `GLOBAL`/`STACK_GLOBAL`/`REDUCE`/`BUILD`/`NEWOBJ`/`NEWOBJ_EX`/`INST`/`OBJ` (anti-RCE).
+    UnsupportedGlobal
+    /// Unconsumed trailing bytes remained after `STOP` while `strict_trailing` was enabled.
+    TrailingBytes
+    /// Configured anti-DoS limit (`max_stack`, `max_memo`, `max_items`, or `max_bytes`) exceeded.
+    MemoryLimit
+}
+
+/// Configurable anti-DoS and compatibility options for Pickle deserialization.
+@derive(Copy, Eq, Show)
+pub struct DeOptions {
+    /// Maximum VM stack depth (and mark depth).
+    pub max_stack: u64 = 4096u64
+    /// Maximum number of distinct memo table entries.
+    pub max_memo: u64 = 65536u64
+    /// Maximum total materialized value nodes (blocks exponential `MEMOIZE` DAG bombs).
+    pub max_items: u64 = 1_000_000u64
+    /// Maximum total materialized byte/string/bigint payload bytes.
+    pub max_bytes: u64 = 67_108_864u64
+    /// Maximum container nesting / recursive memo resolution depth.
+    pub max_depth: u32 = 128u32
+    /// Reject trailing bytes after `STOP` with `PickleError.TrailingBytes`.
+    pub strict_trailing: bool = true
+    /// Decode Python 2 `STRING`/`BINSTRING`/`SHORT_BINSTRING` as UTF-8 `Value.String`
+    /// instead of raw `Value.Bytes` (matches `serde-pickle`'s `decode_strings`, default `false`).
+    pub decode_strings: bool = false
+    /// Allow only the 4 pure-data Python builtins (`builtins.set`, `builtins.frozenset`,
+    /// `builtins.bytearray`, `_codecs.encode`) for Protocol 2/3 round-trip; all other globals
+    /// and all object construction opcodes are unconditionally rejected with `UnsupportedGlobal`.
+    pub allow_safe_builtins: bool = true
+}
+
+/// Construct default `DeOptions` with safe anti-DoS bounds.
+@inline(always)
+pub fn DeOptions.default() -> DeOptions {
+    DeOptions {}
+}
+
+/// Construct strict data-only `DeOptions` that rejects even safe-builtin `GLOBAL`/`REDUCE`.
+@inline(always)
+pub fn DeOptions.strict_no_globals() -> DeOptions {
+    DeOptions { allow_safe_builtins: false }
+}
+
+/// Options for Pickle serialization.
+@derive(Copy, Eq, Show)
+pub struct SerOptions {
+    /// Target Pickle protocol version (`2`, `3`, `4`, or `5`).
+    pub protocol: u8 = 4u8
+    /// Deduplicate repeated strings via `MEMOIZE` (v4+) or `BINPUT`/`LONG_BINPUT` (v2/v3).
+    pub memoize_strings: bool = false
+}
+
+/// Construct `SerOptions` for a specific protocol version (`2..=5`).
+@inline(always)
+pub fn SerOptions.for_protocol(protocol: u8) -> SerOptions {
+    SerOptions { protocol }
+}
+
+/// Key-value pair inside `Value.Dict`, preserving insertion order.
+@derive(Show)
+pub struct DictItem {
+    pub key: Value
+    pub value: Value
+}
+
+/// Construct a `DictItem` from an owned key and value.
+@inline(always)
+pub fn DictItem.new(move key: Value, move value: Value) -> DictItem {
+    DictItem { key: move key, value: move value }
+}
+
+/// Owned Python Pickle runtime value tree covering all built-in data types.
+@derive(Show)
+pub enum Value {
+    /// Python `None`.
+    None
+    /// Python `bool` (`True` / `False`).
+    Bool(bool)
+    /// Signed 64-bit integer (all `INT`/`BININT*` and `LONG*` values fitting in `i64`).
+    I64(i64)
+    /// Arbitrary-precision integer exceeding `i64`, stored as canonical minimal
+    /// signed two's-complement little-endian bytes (identical to Python `LONG1`/`LONG4`
+    /// and Rust `num_bigint::BigInt::to_signed_bytes_le()`).
+    BigInt(Vec<u8>)
+    /// IEEE-754 binary64 floating-point number.
+    F64(f64)
+    /// Python `bytes` or `bytearray`.
+    Bytes(Vec<u8>)
+    /// Python UTF-8 `str`.
+    String(str)
+    /// Python `list`.
+    List(Vec<Value>)
+    /// Python `tuple`.
+    Tuple(Vec<Value>)
+    /// Python `set`.
+    Set(Vec<Value>)
+    /// Python `frozenset`.
+    FrozenSet(Vec<Value>)
+    /// Python `dict` preserving key-value entry order.
+    Dict(Vec<DictItem>)
+}
+
+// ---------------------------------------------------------------------------
+// Structural equality (including bit-exact IEEE-754 f64 comparison)
+// ---------------------------------------------------------------------------
+
+priv fn eq_u8_slice(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = a.len()
+    while i < n {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn eq_val_vec(a: Vec<Value>, b: Vec<Value>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = a.len()
+    while i < n {
+        if !a[i].equals(b[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn eq_dict_vec(a: Vec<DictItem>, b: Vec<DictItem>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = a.len()
+    while i < n {
+        if !a[i].key.equals(b[i].key) || !a[i].value.equals(b[i].value) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Deep structural equality on `Value` (uses bit-exact IEEE-754 comparison for `F64`
+/// so `-0.0` and `NaN` round-trip faithfully).
+pub fn Value.equals(a: Value, b: Value) -> bool {
+    match (a, b) {
+        (.None, .None) => true,
+        (.Bool(x), .Bool(y)) => x == y,
+        (.I64(x), .I64(y)) => x == y,
+        (.BigInt(x), .BigInt(y)) => eq_u8_slice(x.view_of(), y.view_of()),
+        (.F64(x), .F64(y)) => std.f64.to_bits(x) == std.f64.to_bits(y),
+        (.Bytes(x), .Bytes(y)) => eq_u8_slice(x.view_of(), y.view_of()),
+        (.String(x), .String(y)) => x == y,
+        (.List(x), .List(y)) => eq_val_vec(x, y),
+        (.Tuple(x), .Tuple(y)) => eq_val_vec(x, y),
+        (.Set(x), .Set(y)) => eq_val_vec(x, y),
+        (.FrozenSet(x), .FrozenSet(y)) => eq_val_vec(x, y),
+        (.Dict(x), .Dict(y)) => eq_dict_vec(x, y),
+        _ => false,
+    }
+}
+
+impl std.Eq for Value {
+    fn eq(a: Value, b: Value) -> bool {
+        a.equals(b)
+    }
+}
+
+impl std.Eq for DictItem {
+    fn eq(a: DictItem, b: DictItem) -> bool {
+        a.key.equals(b.key) && a.value.equals(b.value)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ergonomic accessors
+// ---------------------------------------------------------------------------
+
+/// Return `true` if `v` is `Value.None`.
+@inline(always)
+pub fn Value.is_none(v: Value) -> bool {
+    v is .None
+}
+
+/// Extract `bool` if `v` is `Value.Bool`.
+@inline(always)
+pub fn Value.as_bool(v: Value) -> Option<bool> {
+    match v {
+        .Bool(b) => .Some(b),
+        _ => .None,
+    }
+}
+
+/// Extract `i64` if `v` is `Value.I64`.
+@inline(always)
+pub fn Value.as_i64(v: Value) -> Option<i64> {
+    match v {
+        .I64(n) => .Some(n),
+        _ => .None,
+    }
+}
+
+/// Extract `f64` if `v` is `Value.F64`.
+@inline(always)
+pub fn Value.as_f64(v: Value) -> Option<f64> {
+    match v {
+        .F64(f) => .Some(f),
+        _ => .None,
+    }
+}
+
+/// Borrow the string slice if `v` is `Value.String`.
+@inline(always)
+pub fn Value.as_str(v: Value) -> Option<view str> from { v } {
+    match v {
+        .String(s) => .Some(s),
+        _ => .None,
+    }
+}
+
+/// Borrow the byte slice if `v` is `Value.Bytes`.
+@inline(always)
+pub fn Value.as_bytes(v: Value) -> Option<[u8]> from { v } {
+    match v {
+        .Bytes(b) => .Some(b.view_of()),
+        _ => .None,
+    }
+}
+
+/// Lookup a string key in `Value.Dict`, returning a view of the last matching value
+/// (Python dict semantics where later duplicate keys overwrite earlier ones).
+pub fn Value.dict_get(v: Value, key: str) -> Option<view Value> from { v } {
+    match v {
+        .Dict(items) => {
+            let i: u64 = items.len()
+            while i > 0u64 {
+                i -= 1u64
+                if items[i].key is .String(k) {
+                    if k == key {
+                        return .Some(items[i].value)
+                    }
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+/// Count total value nodes in the tree (including dict keys and values).
+pub fn Value.node_count(v: Value) -> u64 {
+    match v {
+        .List(xs) | .Tuple(xs) | .Set(xs) | .FrozenSet(xs) => {
+            let acc: u64 = 1u64
+            let i: u64 = 0u64
+            let n: u64 = xs.len()
+            while i < n {
+                acc += xs[i].node_count()
+                i += 1u64
+            }
+            acc
+        },
+        .Dict(items) => {
+            let acc: u64 = 1u64
+            let i: u64 = 0u64
+            let n: u64 = items.len()
+            while i < n {
+                acc += items[i].key.node_count()
+                acc += items[i].value.node_count()
+                i += 1u64
+            }
+            acc
+        },
+        _ => 1u64,
+    }
+}

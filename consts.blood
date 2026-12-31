@@ -1,0 +1,160 @@
+/// Python Pickle opcode byte constants covering Protocols v0, v1, v2, v3, v4, and v5.
+namespace python_pickle
+
+/// Minimum supported Python Pickle protocol version (`0`).
+pub const PROTOCOL_MIN: u8 = 0u8
+
+/// Maximum supported Python Pickle protocol version (`5`).
+pub const PROTOCOL_MAX: u8 = 5u8
+
+// ---------------------------------------------------------------------------
+// Stack control, framing, and stream termination
+// ---------------------------------------------------------------------------
+
+/// `(` (`0x28`) — push special markobject on stack.
+pub const OP_MARK: u8 = 0x28u8
+/// `.` (`0x2E`) — every pickle stream ends with STOP.
+pub const OP_STOP: u8 = 0x2Eu8
+/// `0` (`0x30`) — discard topmost stack item (or mark if segment empty).
+pub const OP_POP: u8 = 0x30u8
+/// `1` (`0x31`) — discard stack items through topmost markobject.
+pub const OP_POP_MARK: u8 = 0x31u8
+/// `2` (`0x32`) — duplicate topmost stack item.
+pub const OP_DUP: u8 = 0x32u8
+/// `0x80` — identify pickle protocol version (1-byte arg, Protocol >= 2).
+pub const OP_PROTO: u8 = 0x80u8
+/// `0x95` — indicate beginning of a new frame (8-byte LE u64 length, Protocol >= 4).
+pub const OP_FRAME: u8 = 0x95u8
+
+// ---------------------------------------------------------------------------
+// Primitives: singletons, integers, longs, floats
+// ---------------------------------------------------------------------------
+
+/// `N` (`0x4E`) — push `None`.
+pub const OP_NONE: u8 = 0x4Eu8
+/// `0x88` — push `True` (Protocol >= 2).
+pub const OP_NEWTRUE: u8 = 0x88u8
+/// `0x89` — push `False` (Protocol >= 2).
+pub const OP_NEWFALSE: u8 = 0x89u8
+/// `I` (`0x49`) — push decimal int or v0 bool (`"00"` / `"01"`), NL-terminated.
+pub const OP_INT: u8 = 0x49u8
+/// `J` (`0x4A`) — push 4-byte LE signed int (`i32`).
+pub const OP_BININT: u8 = 0x4Au8
+/// `K` (`0x4B`) — push 1-byte unsigned int (`u8`).
+pub const OP_BININT1: u8 = 0x4Bu8
+/// `M` (`0x4D`) — push 2-byte LE unsigned int (`u16`).
+pub const OP_BININT2: u8 = 0x4Du8
+/// `L` (`0x4C`) — push decimal long integer (optional trailing `'L'`), NL-terminated.
+pub const OP_LONG: u8 = 0x4Cu8
+/// `0x8A` — push signed 2's-complement LE long with 1-byte length (Protocol >= 2).
+pub const OP_LONG1: u8 = 0x8Au8
+/// `0x8B` — push signed 2's-complement LE long with 4-byte LE signed length (Protocol >= 2).
+pub const OP_LONG4: u8 = 0x8Bu8
+/// `F` (`0x46`) — push ASCII decimal float, NL-terminated.
+pub const OP_FLOAT: u8 = 0x46u8
+/// `G` (`0x47`) — push 8-byte IEEE-754 big-endian binary64 float.
+pub const OP_BINFLOAT: u8 = 0x47u8
+
+// ---------------------------------------------------------------------------
+// Strings and Bytes
+// ---------------------------------------------------------------------------
+
+/// `S` (`0x53`) — push quoted escaped string, NL-terminated (Protocol 0).
+pub const OP_STRING: u8 = 0x53u8
+/// `T` (`0x54`) — push counted binary string (4-byte LE signed length, Protocol 1).
+pub const OP_BINSTRING: u8 = 0x54u8
+/// `U` (`0x55`) — push short counted binary string (1-byte length, Protocol 1).
+pub const OP_SHORT_BINSTRING: u8 = 0x55u8
+/// `V` (`0x56`) — push `raw-unicode-escape` Unicode string, NL-terminated (Protocol 0).
+pub const OP_UNICODE: u8 = 0x56u8
+/// `X` (`0x58`) — push counted UTF-8 string (4-byte LE unsigned length, Protocol 1+).
+pub const OP_BINUNICODE: u8 = 0x58u8
+/// `0x8C` — push short UTF-8 string (1-byte length, Protocol >= 4).
+pub const OP_SHORT_BINUNICODE: u8 = 0x8Cu8
+/// `0x8D` — push very long UTF-8 string (8-byte LE unsigned length, Protocol >= 4).
+pub const OP_BINUNICODE8: u8 = 0x8Du8
+/// `B` (`0x42`) — push counted bytes (4-byte LE unsigned length, Protocol >= 3).
+pub const OP_BINBYTES: u8 = 0x42u8
+/// `C` (`0x43`) — push short counted bytes (1-byte length, Protocol >= 3).
+pub const OP_SHORT_BINBYTES: u8 = 0x43u8
+/// `0x8E` — push very long bytes (8-byte LE unsigned length, Protocol >= 4).
+pub const OP_BINBYTES8: u8 = 0x8Eu8
+/// `0x96` — push bytearray (8-byte LE unsigned length, Protocol >= 5).
+pub const OP_BYTEARRAY8: u8 = 0x96u8
+
+// ---------------------------------------------------------------------------
+// Containers: lists, tuples, dicts, sets, frozensets
+// ---------------------------------------------------------------------------
+
+/// `]` (`0x5D`) — push empty list.
+pub const OP_EMPTY_LIST: u8 = 0x5Du8
+/// `l` (`0x6C`) — build list from topmost stack slice down to mark.
+pub const OP_LIST: u8 = 0x6Cu8
+/// `a` (`0x61`) — append stack top to list below it.
+pub const OP_APPEND: u8 = 0x61u8
+/// `e` (`0x65`) — extend list below mark with items above mark.
+pub const OP_APPENDS: u8 = 0x65u8
+/// `)` (`0x29`) — push empty tuple.
+pub const OP_EMPTY_TUPLE: u8 = 0x29u8
+/// `t` (`0x74`) — build tuple from topmost stack slice down to mark.
+pub const OP_TUPLE: u8 = 0x74u8
+/// `0x85` — build 1-tuple from topmost stack item (Protocol >= 2).
+pub const OP_TUPLE1: u8 = 0x85u8
+/// `0x86` — build 2-tuple from two topmost stack items (Protocol >= 2).
+pub const OP_TUPLE2: u8 = 0x86u8
+/// `0x87` — build 3-tuple from three topmost stack items (Protocol >= 2).
+pub const OP_TUPLE3: u8 = 0x87u8
+/// `}` (`0x7D`) — push empty dict.
+pub const OP_EMPTY_DICT: u8 = 0x7Du8
+/// `d` (`0x64`) — build dict from alternating key/value items down to mark.
+pub const OP_DICT: u8 = 0x64u8
+/// `s` (`0x73`) — add single key+value pair to dict below them.
+pub const OP_SETITEM: u8 = 0x73u8
+/// `u` (`0x75`) — add alternating key/value pairs above mark to dict below mark.
+pub const OP_SETITEMS: u8 = 0x75u8
+/// `0x8F` — push empty set (Protocol >= 4).
+pub const OP_EMPTY_SET: u8 = 0x8Fu8
+/// `0x90` — add items above mark to set below mark (Protocol >= 4).
+pub const OP_ADDITEMS: u8 = 0x90u8
+/// `0x91` — build frozenset from items above mark (Protocol >= 4).
+pub const OP_FROZENSET: u8 = 0x91u8
+
+// ---------------------------------------------------------------------------
+// Memo table opcodes
+// ---------------------------------------------------------------------------
+
+/// `p` (`0x70`) — store stack top in memo at ASCII decimal index, NL-terminated.
+pub const OP_PUT: u8 = 0x70u8
+/// `q` (`0x71`) — store stack top in memo at 1-byte index.
+pub const OP_BINPUT: u8 = 0x71u8
+/// `r` (`0x72`) — store stack top in memo at 4-byte LE index.
+pub const OP_LONG_BINPUT: u8 = 0x72u8
+/// `0x94` — store stack top in memo at next sequential index (Protocol >= 4).
+pub const OP_MEMOIZE: u8 = 0x94u8
+/// `g` (`0x67`) — push memo item from ASCII decimal index, NL-terminated.
+pub const OP_GET: u8 = 0x67u8
+/// `h` (`0x68`) — push memo item from 1-byte index.
+pub const OP_BINGET: u8 = 0x68u8
+/// `j` (`0x6A`) — push memo item from 4-byte LE index.
+pub const OP_LONG_BINGET: u8 = 0x6Au8
+
+// ---------------------------------------------------------------------------
+// Globals and object construction opcodes (guarded against RCE)
+// ---------------------------------------------------------------------------
+
+/// `c` (`0x63`) — push global (`module\nname\n`).
+pub const OP_GLOBAL: u8 = 0x63u8
+/// `0x93` — push global using two strings on stack (Protocol >= 4).
+pub const OP_STACK_GLOBAL: u8 = 0x93u8
+/// `R` (`0x52`) — apply callable to argtuple on stack.
+pub const OP_REDUCE: u8 = 0x52u8
+/// `b` (`0x62`) — call `__setstate__` or update `__dict__` (always rejected: anti-RCE).
+pub const OP_BUILD: u8 = 0x62u8
+/// `0x81` — call `cls.__new__` (always rejected: anti-RCE).
+pub const OP_NEWOBJ: u8 = 0x81u8
+/// `0x92` — call `cls.__new__` with kwargs (always rejected: anti-RCE).
+pub const OP_NEWOBJ_EX: u8 = 0x92u8
+/// `i` (`0x69`) — build & push class instance (always rejected: anti-RCE).
+pub const OP_INST: u8 = 0x69u8
+/// `o` (`0x6F`) — build & push class instance from stack (always rejected: anti-RCE).
+pub const OP_OBJ: u8 = 0x6Fu8

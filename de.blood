@@ -1,0 +1,1640 @@
+/// Safe stack-based Python Pickle virtual machine (Protocols v0, v1, v2, v3, v4, and v5).
+///
+/// Key architectural properties:
+/// - Direct `[u8]` slice cursor with zero `std::io::Read` / `BufReader` overhead.
+/// - Flat VM value stack + `marks: Vec<u64>` index stack (zero heap allocation per `MARK`).
+/// - Contiguous `slots: Vec<MemoSlot>` with O(1) direct indexing on sequential `MEMOIZE`/`BINPUT`
+///   and automatic `Map<u32, u32>` fallback for sparse or out-of-order `PUT`/`LONG_BINPUT`.
+/// - Zero-copy move materialization for unshared memoized values (`refs == 1`) and strict
+///   anti-DoS limits (`max_stack`, `max_memo`, `max_items`, `max_bytes`, `max_depth`, cycle detection)
+///   defeating exponential `MEMOIZE` DAG bombs and self-referential cycles.
+/// - Anti-RCE by design: arbitrary `GLOBAL`/`STACK_GLOBAL`/`REDUCE` and all object-instantiation
+///   opcodes (`BUILD`, `NEWOBJ`, `NEWOBJ_EX`, `INST`, `OBJ`) fail with `PickleError.UnsupportedGlobal`.
+namespace python_pickle
+
+@derive(Copy, Eq, Show)
+priv enum SafeGlobal {
+    Set
+    FrozenSet
+    ByteArray
+    CodecsEncode
+}
+
+priv struct RawDictItem {
+    key: VmVal
+    value: VmVal
+}
+
+priv enum VmVal {
+    None
+    Bool(bool)
+    I64(i64)
+    BigInt(Vec<u8>)
+    F64(f64)
+    Bytes(Vec<u8>)
+    String(str)
+    List(Vec<VmVal>)
+    Tuple(Vec<VmVal>)
+    Set(Vec<VmVal>)
+    FrozenSet(Vec<VmVal>)
+    Dict(Vec<RawDictItem>)
+    MemoRef(u32)
+    Global(SafeGlobal)
+}
+
+priv struct MemoSlot {
+    val: VmVal
+    refs: u32
+    visiting: bool
+    consumed: bool
+}
+
+/// Reusable Python Pickle VM decoder with pre-allocated stack, mark, and memo buffers.
+///
+/// Use `DecodeStream.decode_slice` for independent framed pickles (automatically resets
+/// stack and memo between calls while preserving buffer capacity) or `DecodeStream.decode_next`
+/// for concatenated multi-object pickle streams.
+pub struct DecodeStream {
+    pub opts: DeOptions
+    priv stack: Vec<VmVal>
+    priv marks: Vec<u64>
+    priv slots: Vec<MemoSlot>
+    priv direct_memo: bool
+    priv id_map: Map<u32, u32>
+    priv parse_bytes: u64
+    priv mat_items: u64
+    priv mat_bytes: u64
+    priv last_protocol: u8
+}
+
+/// Construct a reusable `DecodeStream` with default anti-DoS options.
+pub fn DecodeStream.default() -> DecodeStream {
+    DecodeStream.new(DeOptions.default())
+}
+
+/// Construct a reusable `DecodeStream` with explicit `DeOptions`.
+pub fn DecodeStream.new(opts: DeOptions) -> DecodeStream {
+    DecodeStream {
+        opts,
+        stack: Vec.with_capacity<VmVal>(32u64),
+        marks: Vec.with_capacity<u64>(8u64),
+        slots: Vec.new<MemoSlot>(),
+        direct_memo: true,
+        id_map: Map.new<u32, u32>(),
+        parse_bytes: 0u64,
+        mat_items: 0u64,
+        mat_bytes: 0u64,
+        last_protocol: 0u8,
+    }
+}
+
+/// Reset memo table and VM scratch state for decoding another independent pickle stream.
+pub fn DecodeStream.reset_memo(mut vm: DecodeStream) {
+    vm.stack.clear()
+    vm.marks.clear()
+    vm.slots.clear()
+    vm.direct_memo = true
+    if vm.id_map.len() > 0u64 {
+        vm.id_map = Map.new<u32, u32>()
+    }
+    vm.parse_bytes = 0u64
+    vm.mat_items = 0u64
+    vm.mat_bytes = 0u64
+    vm.last_protocol = 0u8
+}
+
+/// Return the highest `PROTO` protocol version observed in the last decoded pickle (`0..=5`).
+@inline(always)
+pub fn DecodeStream.last_protocol(vm: DecodeStream) -> u8 {
+    vm.last_protocol
+}
+
+// ---------------------------------------------------------------------------
+// Low-level slice reading helpers (zero allocation)
+// ---------------------------------------------------------------------------
+
+@inline(always)
+priv fn read_u8(data: [u8], mut pos: u64) -> u8 fails { PickleError } {
+    if pos >= data.len() {
+        fail .UnexpectedEof
+    }
+    let b: u8 = data[pos]
+    pos += 1u64
+    b
+}
+
+@inline(always)
+priv fn read_u16_le(data: [u8], mut pos: u64) -> u16 fails { PickleError } {
+    if data.len() - pos < 2u64 {
+        fail .UnexpectedEof
+    }
+    let v: u16 = std.bytes.load_u16_le(data, pos)
+    pos += 2u64
+    v
+}
+
+@inline(always)
+priv fn read_i32_le(data: [u8], mut pos: u64) -> i32 fails { PickleError } {
+    if data.len() - pos < 4u64 {
+        fail .UnexpectedEof
+    }
+    let v: i32 = std.bytes.load_i32_le(data, pos)
+    pos += 4u64
+    v
+}
+
+@inline(always)
+priv fn read_u32_le(data: [u8], mut pos: u64) -> u32 fails { PickleError } {
+    if data.len() - pos < 4u64 {
+        fail .UnexpectedEof
+    }
+    let v: u32 = std.bytes.load_u32_le(data, pos)
+    pos += 4u64
+    v
+}
+
+@inline(always)
+priv fn read_u64_le(data: [u8], mut pos: u64) -> u64 fails { PickleError } {
+    if data.len() - pos < 8u64 {
+        fail .UnexpectedEof
+    }
+    let v: u64 = std.bytes.load_u64_le(data, pos)
+    pos += 8u64
+    v
+}
+
+@inline(always)
+priv fn read_u64_be(data: [u8], mut pos: u64) -> u64 fails { PickleError } {
+    if data.len() - pos < 8u64 {
+        fail .UnexpectedEof
+    }
+    let v: u64 = std.bytes.load_u64_be(data, pos)
+    pos += 8u64
+    v
+}
+
+/// Read an LF-terminated line (stripping optional preceding CR) and return `(start, end)`.
+@inline(always)
+priv fn read_line_bounds(data: [u8], mut pos: u64) -> (u64, u64) fails { PickleError } {
+    let start: u64 = pos
+    let n: u64 = data.len()
+    let nl: u64 = std.bytes.find_byte(data, pos, n, 0x0Au8)
+    if nl == n {
+        fail .UnexpectedEof
+    }
+    pos = nl + 1u64
+    let end: u64 = if nl > start && data[nl - 1u64] == 0x0Du8 { nl - 1u64 } else { nl }
+    (start, end)
+}
+
+@inline(always)
+priv fn charge_parse_bytes(mut vm: DecodeStream, add: u64) fails { PickleError } {
+    if add > vm.opts.max_bytes || vm.parse_bytes > vm.opts.max_bytes - add {
+        fail .MemoryLimit
+    }
+    vm.parse_bytes += add
+}
+
+@inline(always)
+priv fn charge_mat_item(mut vm: DecodeStream) fails { PickleError } {
+    if vm.mat_items >= vm.opts.max_items {
+        fail .MemoryLimit
+    }
+    vm.mat_items += 1u64
+}
+
+@inline(always)
+priv fn charge_mat_bytes(mut vm: DecodeStream, add: u64) fails { PickleError } {
+    if add > vm.opts.max_bytes || vm.mat_bytes > vm.opts.max_bytes - add {
+        fail .MemoryLimit
+    }
+    vm.mat_bytes += add
+}
+
+// ---------------------------------------------------------------------------
+// Number & string decoders (v0..v5)
+// ---------------------------------------------------------------------------
+
+@inline(always)
+priv fn hex_val(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 {
+        (b - 48u8).to_i32()
+    } else if b >= 65u8 && b <= 70u8 {
+        (b - 55u8).to_i32()
+    } else if b >= 97u8 && b <= 102u8 {
+        (b - 87u8).to_i32()
+    } else {
+        -1i32
+    }
+}
+
+priv fn parse_ascii_u32(slice: [u8]) -> u32 fails { PickleError } {
+    let n: u64 = slice.len()
+    if n == 0u64 {
+        fail .InvalidInt
+    }
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = slice[i]
+        if b < 48u8 || b > 57u8 {
+            fail .InvalidInt
+        }
+        acc = acc * 10u64 + (b - 48u8).to_u64()
+        if acc > 0xFFFF_FFFFu64 {
+            fail .InvalidInt
+        }
+        i += 1u64
+    }
+    acc.to_u32()
+}
+
+/// Canonicalize a little-endian signed two's-complement byte slice into `I64` if it fits,
+/// or minimal `BigInt(Vec<u8>)` otherwise.
+priv fn decode_twos_comp_le(mut vm: DecodeStream, raw: [u8]) -> VmVal fails { PickleError } {
+    let n: u64 = raw.len()
+    if n == 0u64 {
+        return .I64(0i64)
+    }
+    let neg: bool = (raw[n - 1u64] & 0x80u8) != 0u8
+    let trimmed: u64 = n
+    while trimmed > 1u64 {
+        let hi: u8 = raw[trimmed - 1u64]
+        let prev: u8 = raw[trimmed - 2u64]
+        if neg {
+            if hi == 0xFFu8 && (prev & 0x80u8) != 0u8 {
+                trimmed -= 1u64
+            } else {
+                break
+            }
+        } else {
+            if hi == 0x00u8 && (prev & 0x80u8) == 0u8 {
+                trimmed -= 1u64
+            } else {
+                break
+            }
+        }
+    }
+    if trimmed == 1u64 && raw[0u64] == 0u8 {
+        return .I64(0i64)
+    }
+    if trimmed <= 8u64 {
+        let acc: u64 = if neg { 0xFFFF_FFFF_FFFF_FFFFu64 } else { 0u64 }
+        // Clear low trimmed*8 bits and fill from raw[0..trimmed]
+        let shift: u64 = trimmed * 8u64
+        let upper: u64 = if shift == 64u64 { 0u64 } else { (acc >> shift) << shift }
+        let low: u64 = 0u64
+        let i: u64 = 0u64
+        while i < trimmed {
+            low = low | (raw[i].to_u64() << (i * 8u64))
+            i += 1u64
+        }
+        return .I64((upper | low).to_i64())
+    }
+    charge_parse_bytes(mut vm, trimmed)?
+    .BigInt(raw[0u64..trimmed].to_vec())
+}
+
+/// Decode Protocol 0 `INT` line (`"00"` -> False, `"01"` -> True, else decimal `i64`).
+priv fn decode_text_int(line: [u8]) -> VmVal fails { PickleError } {
+    let n: u64 = line.len()
+    if n == 2u64 && line[0u64] == 48u8 {
+        if line[1u64] == 48u8 {
+            return .Bool(false)
+        }
+        if line[1u64] == 49u8 {
+            return .Bool(true)
+        }
+    }
+    if n == 0u64 {
+        fail .InvalidInt
+    }
+    let slice: [u8] = if line[0u64] == 43u8 && n > 1u64 { line[1u64..n] } else { line }
+    let v: i64 = std.num.parse_i64_bytes(slice) catch { _ => fail .InvalidInt }
+    .I64(v)
+}
+
+/// Decode Protocol 0 `LONG` decimal line (optional trailing `'L'`), promoting to `BigInt` if > `i64`.
+priv fn decode_text_long(mut vm: DecodeStream, line: [u8]) -> VmVal fails { PickleError } {
+    let end: u64 = line.len()
+    if end > 0u64 && (line[end - 1u64] == 76u8 || line[end - 1u64] == 108u8) {
+        end -= 1u64
+    }
+    if end == 0u64 {
+        fail .InvalidInt
+    }
+    let start: u64 = 0u64
+    let neg: bool = false
+    if line[0u64] == 45u8 {
+        neg = true
+        start = 1u64
+    } else if line[0u64] == 43u8 {
+        start = 1u64
+    }
+    if start >= end {
+        fail .InvalidInt
+    }
+    // Validate digits
+    let i: u64 = start
+    while i < end {
+        let b: u8 = line[i]
+        if b < 48u8 || b > 57u8 {
+            fail .InvalidInt
+        }
+        i += 1u64
+    }
+    // Fast path: try parsing directly as i64
+    let parse_slice: [u8] = if neg { line[0u64..end] } else { line[start..end] }
+    let try_i64: Option<i64> = try {
+        .Some(std.num.parse_i64_bytes(parse_slice)?)
+    } catch {
+        std.Overflow => .None,
+        std.Malformed { .. } => fail .InvalidInt,
+    }
+    if try_i64 is .Some(v) {
+        return .I64(v)
+    }
+    // Arbitrary-precision base-10 to base-256 magnitude conversion
+    let digits_len: u64 = end - start
+    // Rough upper bound on resulting byte count (~0.415 * digits + 2)
+    let est_bytes: u64 = (digits_len / 2u64) + 4u64
+    if est_bytes > vm.opts.max_bytes {
+        fail .MemoryLimit
+    }
+    let mag: Vec<u8> = Vec.with_capacity<u8>(est_bytes)
+    let k: u64 = start
+    while k < end {
+        let carry: u32 = (line[k] - 48u8).to_u32()
+        let j: u64 = 0u64
+        let mlen: u64 = mag.len()
+        while j < mlen {
+            let prod: u32 = mag[j].to_u32() * 10u32 + carry
+            mag[j] = (prod & 0xFFu32).to_u8()
+            carry = prod >> 8u32
+            j += 1u64
+        }
+        if carry > 0u32 {
+            mag.push(carry.to_u8())
+        }
+        k += 1u64
+    }
+    while mag.len() > 0u64 && mag[mag.len() - 1u64] == 0u8 {
+        let _ = mag.try_pop()
+    }
+    if mag.len() == 0u64 {
+        return .I64(0i64)
+    }
+    if neg {
+        // Two's complement: bitwise NOT + 1
+        let carry: u16 = 1u16
+        let j: u64 = 0u64
+        let mlen: u64 = mag.len()
+        while j < mlen {
+            let v: u16 = (255u16 - mag[j].to_u16()) + carry
+            mag[j] = (v & 0xFFu16).to_u8()
+            carry = v >> 8u16
+            j += 1u64
+        }
+        if (mag[mag.len() - 1u64] & 0x80u8) == 0u8 {
+            mag.push(0xFFu8)
+        }
+    } else {
+        if (mag[mag.len() - 1u64] & 0x80u8) != 0u8 {
+            mag.push(0x00u8)
+        }
+    }
+    decode_twos_comp_le(mut vm, mag.view_of())?
+}
+
+priv fn eq_ascii_ci(a: [u8], lower: [u8]) -> bool {
+    if a.len() != lower.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = a.len()
+    while i < n {
+        let b: u8 = a[i]
+        let lb: u8 = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        if lb != lower[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Decode Protocol 0 ASCII `FLOAT` line (including `inf`, `-inf`, `nan`).
+priv fn decode_text_float(line: [u8]) -> f64 fails { PickleError } {
+    if line.len() == 0u64 {
+        fail .InvalidFloat
+    }
+    if eq_ascii_ci(line, b"inf") || eq_ascii_ci(line, b"+inf") || eq_ascii_ci(line, b"infinity") || eq_ascii_ci(line, b"+infinity") {
+        return std.f64.INFINITY
+    }
+    if eq_ascii_ci(line, b"-inf") || eq_ascii_ci(line, b"-infinity") {
+        return std.f64.NEG_INFINITY
+    }
+    if eq_ascii_ci(line, b"nan") || eq_ascii_ci(line, b"+nan") || eq_ascii_ci(line, b"-nan") {
+        return std.f64.NAN
+    }
+    std.num.parse_f64_bytes(line) catch { _ => fail .InvalidFloat }
+}
+
+/// Decode Protocol 0 quoted escaped `STRING` (`'...'` or `"..."`).
+priv fn decode_escaped_string(mut vm: DecodeStream, raw: [u8]) -> VmVal fails { PickleError } {
+    let s: u64 = 0u64
+    let e: u64 = raw.len()
+    if e >= 2u64 && raw[0u64] == raw[e - 1u64] && (raw[0u64] == 39u8 || raw[0u64] == 34u8) {
+        s = 1u64
+        e -= 1u64
+    }
+    let slice: [u8] = raw[s..e]
+    let n: u64 = slice.len()
+    charge_parse_bytes(mut vm, n)?
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = slice[i]
+        if b == 92u8 {
+            i += 1u64
+            if i >= n {
+                fail .InvalidUtf8
+            }
+            let esc: u8 = slice[i]
+            match esc {
+                92u8 => out.push(92u8),
+                39u8 => out.push(39u8),
+                34u8 => out.push(34u8),
+                97u8 => out.push(7u8),
+                98u8 => out.push(8u8),
+                116u8 => out.push(9u8),
+                110u8 => out.push(10u8),
+                118u8 => out.push(11u8),
+                102u8 => out.push(12u8),
+                114u8 => out.push(13u8),
+                120u8 => {
+                    if i + 2u64 >= n {
+                        fail .InvalidUtf8
+                    }
+                    let h1: i32 = hex_val(slice[i + 1u64])
+                    let h2: i32 = hex_val(slice[i + 2u64])
+                    if h1 < 0i32 || h2 < 0i32 {
+                        fail .InvalidUtf8
+                    }
+                    out.push(((h1 << 4i32) | h2).to_u8())
+                    i += 2u64
+                },
+                _ => {
+                    if esc >= 48u8 && esc <= 55u8 {
+                        let oct: u32 = (esc - 48u8).to_u32()
+                        if i + 1u64 < n && slice[i + 1u64] >= 48u8 && slice[i + 1u64] <= 55u8 {
+                            i += 1u64
+                            oct = (oct << 3u32) | (slice[i] - 48u8).to_u32()
+                            if i + 1u64 < n && slice[i + 1u64] >= 48u8 && slice[i + 1u64] <= 55u8 {
+                                i += 1u64
+                                oct = (oct << 3u32) | (slice[i] - 48u8).to_u32()
+                            }
+                        }
+                        if oct > 255u32 {
+                            fail .InvalidUtf8
+                        }
+                        out.push(oct.to_u8())
+                    } else {
+                        fail .InvalidUtf8
+                    }
+                },
+            }
+        } else {
+            out.push(b)
+        }
+        i += 1u64
+    }
+    if vm.opts.decode_strings {
+        let text: str = out.into_str() catch { _ => fail .InvalidUtf8 }
+        .String(move text)
+    } else {
+        .Bytes(move out)
+    }
+}
+
+/// Decode Protocol 0 `UNICODE` (`raw-unicode-escape`: `\uXXXX`, `\UYYYYYYYY`, Latin-1 bytes).
+priv fn decode_escaped_unicode(mut vm: DecodeStream, raw: [u8]) -> VmVal fails { PickleError } {
+    let n: u64 = raw.len()
+    charge_parse_bytes(mut vm, n)?
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = raw[i]
+        if b == 92u8 {
+            i += 1u64
+            if i >= n {
+                fail .InvalidUtf8
+            }
+            let kind: u8 = raw[i]
+            let digits: u64 = if kind == 117u8 {
+                4u64
+            } else if kind == 85u8 {
+                8u64
+            } else {
+                fail .InvalidUtf8
+            }
+            if n - (i + 1u64) < digits {
+                fail .InvalidUtf8
+            }
+            let cp: u32 = 0u32
+            let d: u64 = 0u64
+            while d < digits {
+                let hv: i32 = hex_val(raw[i + 1u64 + d])
+                if hv < 0i32 {
+                    fail .InvalidUtf8
+                }
+                cp = (cp << 4u32) | hv.to_u32()
+                d += 1u64
+            }
+            if cp > 0x10_FFFFu32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32) {
+                fail .InvalidUtf8
+            }
+            let _ = out.push_scalar(cp)
+            i += digits
+        } else if b < 0x80u8 {
+            out.push_byte(b)
+        } else {
+            let _ = out.push_scalar(b.to_u32())
+        }
+        i += 1u64
+    }
+    let text: str = out.into_str() catch { _ => fail .InvalidUtf8 }
+    .String(move text)
+}
+
+// ---------------------------------------------------------------------------
+// Stack and memo table operations
+// ---------------------------------------------------------------------------
+
+@inline(always)
+priv fn stack_floor(vm: DecodeStream) -> u64 {
+    let ml: u64 = vm.marks.len()
+    if ml == 0u64 { 0u64 } else { vm.marks[ml - 1u64] }
+}
+
+@inline(always)
+priv fn push_val(mut vm: DecodeStream, move v: VmVal) fails { PickleError } {
+    if vm.stack.len() >= vm.opts.max_stack {
+        fail .MemoryLimit
+    }
+    vm.stack.push(move v)
+}
+
+@inline(always)
+priv fn pop_val(mut vm: DecodeStream) -> VmVal fails { PickleError } {
+    if vm.stack.len() <= stack_floor(vm) {
+        fail .StackUnderflow
+    }
+    vm.stack.pop() catch { _ => fail .StackUnderflow }
+}
+
+@inline(always)
+priv fn pop_mark(mut vm: DecodeStream) -> u64 fails { PickleError } {
+    if vm.marks.len() == 0u64 {
+        fail .MissingMark
+    }
+    vm.marks.pop() catch { _ => fail .MissingMark }
+}
+
+/// Recursively increment memo refcounts when duplicating a `VmVal` via `DUP`.
+priv fn bump_refs_in_val(v: VmVal, mut slots: Vec<MemoSlot>) {
+    match v {
+        .MemoRef(idx) => {
+            let u: u64 = idx.to_u64()
+            if u < slots.len() {
+                slots[u].refs += 1u32
+            }
+        },
+        .List(xs) | .Tuple(xs) | .Set(xs) | .FrozenSet(xs) => {
+            let i: u64 = 0u64
+            let n: u64 = xs.len()
+            while i < n {
+                bump_refs_in_val(xs[i], mut slots)
+                i += 1u64
+            }
+        },
+        .Dict(items) => {
+            let i: u64 = 0u64
+            let n: u64 = items.len()
+            while i < n {
+                bump_refs_in_val(items[i].key, mut slots)
+                bump_refs_in_val(items[i].value, mut slots)
+                i += 1u64
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn switch_to_mapped_memo(mut vm: DecodeStream) {
+    if !vm.direct_memo {
+        return
+    }
+    vm.direct_memo = false
+    let i: u64 = 0u64
+    let n: u64 = vm.slots.len()
+    while i < n {
+        vm.id_map.insert(i.to_u32(), i.to_u32())
+        i += 1u64
+    }
+}
+
+/// Store top-of-stack into memo under `memo_id`, leaving `MemoRef(slot_idx)` on stack.
+priv fn memoize_top(mut vm: DecodeStream, memo_id: u32) fails { PickleError } {
+    let top: VmVal = pop_val(mut vm)?
+    let stored: VmVal = match move top {
+        .MemoRef(existing_slot) => {
+            // Re-memoizing an already memoized object under another ID: clone its value
+            let u: u64 = existing_slot.to_u64()
+            if u >= vm.slots.len() {
+                fail .InvalidMemoIndex(memo_id)
+            }
+            let cloned: VmVal = vm.slots[u].val.clone()
+            bump_refs_in_val(cloned, mut vm.slots)
+            move cloned
+        },
+        other => move other,
+    }
+    if vm.direct_memo {
+        let next_id: u64 = vm.slots.len()
+        if memo_id.to_u64() == next_id {
+            if next_id >= vm.opts.max_memo {
+                fail .MemoryLimit
+            }
+            if next_id == 0u64 {
+                vm.slots.reserve(32u64)
+            }
+            let slot_idx: u32 = next_id.to_u32()
+            vm.slots.push(MemoSlot { val: move stored, refs: 1u32, visiting: false, consumed: false })
+            vm.stack.push(.MemoRef(slot_idx))
+            return
+        }
+        switch_to_mapped_memo(mut vm)
+    }
+    // Mapped mode: allocate a new slot (bounded by max_memo) and point memo_id to it
+    if vm.slots.len() >= vm.opts.max_memo {
+        fail .MemoryLimit
+    }
+    let slot_idx: u32 = vm.slots.len().to_u32()
+    vm.slots.push(MemoSlot { val: move stored, refs: 1u32, visiting: false, consumed: false })
+    vm.id_map.insert(memo_id, slot_idx)
+    vm.stack.push(.MemoRef(slot_idx))
+}
+
+/// Push a `MemoRef` for `memo_id` onto the stack and increment its reference count.
+@inline(always)
+priv fn push_memo_get(mut vm: DecodeStream, memo_id: u32) fails { PickleError } {
+    if vm.stack.len() >= vm.opts.max_stack {
+        fail .MemoryLimit
+    }
+    let slot_idx: u64 = if vm.direct_memo {
+        let u: u64 = memo_id.to_u64()
+        if u >= vm.slots.len() {
+            fail .InvalidMemoIndex(memo_id)
+        }
+        u
+    } else {
+        let mapped: u32 = vm.id_map.get(memo_id) catch { _ => fail .InvalidMemoIndex(memo_id) }
+        let u: u64 = mapped.to_u64()
+        if u >= vm.slots.len() {
+            fail .InvalidMemoIndex(memo_id)
+        }
+        u
+    }
+    vm.slots[slot_idx].refs += 1u32
+    vm.stack.push(.MemoRef(slot_idx.to_u32()))
+}
+
+/// Extract a container `VmVal` from `stack[target_idx]` (following `MemoRef` if needed),
+/// returning `(val, memo_slot_or_none)` so the caller can mutate and return it in place.
+priv fn take_target(mut vm: DecodeStream, target_idx: u64) -> (VmVal, Option<u64>) fails { PickleError } {
+    let raw: VmVal = std.Vec.replace(mut vm.stack, target_idx, .None) catch { _ => fail .StackUnderflow }
+    match move raw {
+        .MemoRef(slot_id) => {
+            let sidx: u64 = slot_id.to_u64()
+            if sidx >= vm.slots.len() {
+                fail .InvalidMemoIndex(slot_id)
+            }
+            // Restore MemoRef on stack immediately while holding the inner value
+            std.Vec.set(mut vm.stack, target_idx, .MemoRef(slot_id)) catch { _ => fail .StackUnderflow }
+            let inner: VmVal = std.mem.replace(mut vm.slots[sidx].val, .None)
+            (move inner, .Some(sidx))
+        },
+        other => (move other, .None),
+    }
+}
+
+@inline(always)
+priv fn put_target(mut vm: DecodeStream, target_idx: u64, memo_slot: Option<u64>, move v: VmVal) fails { PickleError } {
+    match memo_slot {
+        .Some(sidx) => {
+            vm.slots[sidx].val = move v
+        },
+        .None => {
+            std.Vec.set(mut vm.stack, target_idx, move v) catch { _ => fail .StackUnderflow }
+        },
+    }
+}
+
+/// Resolve a popped `VmVal` if it is a `MemoRef` (used by `STACK_GLOBAL` and `REDUCE`).
+priv fn resolve_eager(mut vm: DecodeStream, move v: VmVal) -> VmVal fails { PickleError } {
+    match move v {
+        .MemoRef(slot_id) => {
+            let sidx: u64 = slot_id.to_u64()
+            if sidx >= vm.slots.len() {
+                fail .InvalidMemoIndex(slot_id)
+            }
+            if vm.slots[sidx].refs > 0u32 {
+                vm.slots[sidx].refs -= 1u32
+            }
+            let cloned: VmVal = vm.slots[sidx].val.clone()
+            bump_refs_in_val(cloned, mut vm.slots)
+            move cloned
+        },
+        other => move other,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Safe builtins (strict allowlist for Protocol 2/3 Set/FrozenSet/Bytes only)
+// ---------------------------------------------------------------------------
+
+priv fn eq_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = a.len()
+    while i < n {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn match_safe_global(modname: [u8], globname: [u8]) -> SafeGlobal fails { PickleError } {
+    if eq_bytes(modname, b"builtins") || eq_bytes(modname, b"__builtin__") {
+        if eq_bytes(globname, b"set") {
+            return .Set
+        }
+        if eq_bytes(globname, b"frozenset") {
+            return .FrozenSet
+        }
+        if eq_bytes(globname, b"bytearray") {
+            return .ByteArray
+        }
+        fail .UnsupportedGlobal
+    }
+    if eq_bytes(modname, b"_codecs") && eq_bytes(globname, b"encode") {
+        return .CodecsEncode
+    }
+    fail .UnsupportedGlobal
+}
+
+priv fn utf8_latin1_to_bytes(s: str) -> Vec<u8> fails { PickleError } {
+    let out: Vec<u8> = Vec.with_capacity<u8>(s.len())
+    for ch in s.chars() {
+        if ch > 255u32 {
+            fail .InvalidUtf8
+        }
+        out.push(ch.to_u8())
+    }
+    out
+}
+
+priv fn apply_safe_reduce(mut vm: DecodeStream, g: SafeGlobal, move args: Vec<VmVal>) -> VmVal fails { PickleError } {
+    match g {
+        .Set => {
+            if args.len() == 0u64 {
+                return .Set(Vec.new<VmVal>())
+            }
+            if args.len() != 1u64 {
+                fail .StackUnderflow
+            }
+            let arg0: VmVal = args.pop() catch { _ => fail .StackUnderflow }
+            let resolved: VmVal = resolve_eager(mut vm, move arg0)?
+            match move resolved {
+                .List(items) | .Tuple(items) => .Set(move items),
+                _ => fail .StackUnderflow,
+            }
+        },
+        .FrozenSet => {
+            if args.len() == 0u64 {
+                return .FrozenSet(Vec.new<VmVal>())
+            }
+            if args.len() != 1u64 {
+                fail .StackUnderflow
+            }
+            let arg0: VmVal = args.pop() catch { _ => fail .StackUnderflow }
+            let resolved: VmVal = resolve_eager(mut vm, move arg0)?
+            match move resolved {
+                .List(items) | .Tuple(items) => .FrozenSet(move items),
+                _ => fail .StackUnderflow,
+            }
+        },
+        .ByteArray => {
+            if args.len() == 0u64 {
+                return .Bytes(Vec.new<u8>())
+            }
+            if args.len() > 2u64 {
+                fail .StackUnderflow
+            }
+            // Take first argument (second argument on Py2 is encoding e.g. "latin-1")
+            if args.len() == 2u64 {
+                let _ = args.pop() catch { _ => fail .StackUnderflow }
+            }
+            let arg0: VmVal = args.pop() catch { _ => fail .StackUnderflow }
+            let resolved: VmVal = resolve_eager(mut vm, move arg0)?
+            match move resolved {
+                .Bytes(b) => .Bytes(move b),
+                .String(s) => .Bytes(utf8_latin1_to_bytes(s)?),
+                _ => fail .StackUnderflow,
+            }
+        },
+        .CodecsEncode => {
+            if args.len() != 2u64 {
+                fail .StackUnderflow
+            }
+            let enc_raw: VmVal = args.pop() catch { _ => fail .StackUnderflow }
+            let str_raw: VmVal = args.pop() catch { _ => fail .StackUnderflow }
+            let enc: VmVal = resolve_eager(mut vm, move enc_raw)?
+            let text: VmVal = resolve_eager(mut vm, move str_raw)?
+            match (move text, move enc) {
+                (.String(s), .String(e)) => {
+                    if e != "latin1" && e != "latin-1" {
+                        fail .UnsupportedGlobal
+                    }
+                    .Bytes(utf8_latin1_to_bytes(s)?)
+                },
+                _ => fail .StackUnderflow,
+            }
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Materialization pass: VmVal -> owned Value (zero-copy move when refs == 1,
+// strict anti-pickle-bomb item/byte/depth/cycle enforcement)
+// ---------------------------------------------------------------------------
+
+priv fn materialize_owned(mut vm: DecodeStream, move raw: VmVal, depth: u32, can_consume: bool) -> Value fails { PickleError } {
+    if depth > vm.opts.max_depth {
+        fail .RecursionLimit
+    }
+    match move raw {
+        .None => {
+            charge_mat_item(mut vm)?
+            .None
+        },
+        .Bool(b) => {
+            charge_mat_item(mut vm)?
+            .Bool(b)
+        },
+        .I64(n) => {
+            charge_mat_item(mut vm)?
+            .I64(n)
+        },
+        .BigInt(bs) => {
+            charge_mat_item(mut vm)?
+            charge_mat_bytes(mut vm, bs.len())?
+            .BigInt(move bs)
+        },
+        .F64(f) => {
+            charge_mat_item(mut vm)?
+            .F64(f)
+        },
+        .Bytes(bs) => {
+            charge_mat_item(mut vm)?
+            charge_mat_bytes(mut vm, bs.len())?
+            .Bytes(move bs)
+        },
+        .String(s) => {
+            charge_mat_item(mut vm)?
+            charge_mat_bytes(mut vm, s.len())?
+            .String(move s)
+        },
+        .List(items) => {
+            charge_mat_item(mut vm)?
+            let out: Vec<Value> = Vec.with_capacity<Value>(items.len())
+            for it in move items {
+                out.push(materialize_owned(mut vm, move it, depth + 1u32, can_consume)?)
+            }
+            .List(move out)
+        },
+        .Tuple(items) => {
+            charge_mat_item(mut vm)?
+            let out: Vec<Value> = Vec.with_capacity<Value>(items.len())
+            for it in move items {
+                out.push(materialize_owned(mut vm, move it, depth + 1u32, can_consume)?)
+            }
+            .Tuple(move out)
+        },
+        .Set(items) => {
+            charge_mat_item(mut vm)?
+            let out: Vec<Value> = Vec.with_capacity<Value>(items.len())
+            for it in move items {
+                out.push(materialize_owned(mut vm, move it, depth + 1u32, can_consume)?)
+            }
+            .Set(move out)
+        },
+        .FrozenSet(items) => {
+            charge_mat_item(mut vm)?
+            let out: Vec<Value> = Vec.with_capacity<Value>(items.len())
+            for it in move items {
+                out.push(materialize_owned(mut vm, move it, depth + 1u32, can_consume)?)
+            }
+            .FrozenSet(move out)
+        },
+        .Dict(entries) => {
+            charge_mat_item(mut vm)?
+            let out: Vec<DictItem> = Vec.with_capacity<DictItem>(entries.len())
+            for pair in move entries {
+                let k: Value = materialize_owned(mut vm, move pair.key, depth + 1u32, can_consume)?
+                let v: Value = materialize_owned(mut vm, move pair.value, depth + 1u32, can_consume)?
+                out.push(DictItem { key: move k, value: move v })
+            }
+            .Dict(move out)
+        },
+        .MemoRef(slot_id) => materialize_memo(mut vm, slot_id, depth, can_consume)?,
+        .Global(_) => fail .UnsupportedGlobal,
+    }
+}
+
+/// Materialize from a memo slot (moves zero-copy when unique and `can_consume`, else clones safely).
+priv fn materialize_memo(mut vm: DecodeStream, slot_id: u32, depth: u32, can_consume: bool) -> Value fails { PickleError } {
+    if depth > vm.opts.max_depth {
+        fail .RecursionLimit
+    }
+    let idx: u64 = slot_id.to_u64()
+    if idx >= vm.slots.len() {
+        fail .InvalidMemoIndex(slot_id)
+    }
+    if vm.slots[idx].visiting || vm.slots[idx].consumed {
+        fail .RecursionLimit
+    }
+    let refs: u32 = vm.slots[idx].refs
+    if can_consume && refs <= 1u32 {
+        // Unique remaining reference: zero-copy move out of the memo slot!
+        vm.slots[idx].refs = 0u32
+        vm.slots[idx].consumed = true
+        vm.slots[idx].visiting = true
+        let owned: VmVal = std.mem.replace(mut vm.slots[idx].val, .None)
+        let res: Value = materialize_owned(mut vm, move owned, depth, true)?
+        vm.slots[idx].visiting = false
+        return move res
+    }
+    // Shared reference (or inside a shared ancestor): preserve memo slot intact
+    if can_consume {
+        vm.slots[idx].refs = refs - 1u32
+    }
+    match vm.slots[idx].val {
+        .String(s) => {
+            let slen: u64 = s.len()
+            let owned_s: str = s.clone()
+            charge_mat_item(mut vm)?
+            charge_mat_bytes(mut vm, slen)?
+            return .String(move owned_s)
+        },
+        .I64(n) => {
+            charge_mat_item(mut vm)?
+            return .I64(n)
+        },
+        .F64(f) => {
+            charge_mat_item(mut vm)?
+            return .F64(f)
+        },
+        .Bool(b) => {
+            charge_mat_item(mut vm)?
+            return .Bool(b)
+        },
+        .None => {
+            charge_mat_item(mut vm)?
+            return .None
+        },
+        .Bytes(bs) => {
+            let blen: u64 = bs.len()
+            let owned_b: Vec<u8> = bs.clone()
+            charge_mat_item(mut vm)?
+            charge_mat_bytes(mut vm, blen)?
+            return .Bytes(move owned_b)
+        },
+        .BigInt(bs) => {
+            let blen: u64 = bs.len()
+            let owned_b: Vec<u8> = bs.clone()
+            charge_mat_item(mut vm)?
+            charge_mat_bytes(mut vm, blen)?
+            return .BigInt(move owned_b)
+        },
+        _ => (),
+    }
+    // Shared container: mark visiting to catch cycles, clone VmVal and materialize non-destructively
+    vm.slots[idx].visiting = true
+    let cloned: VmVal = vm.slots[idx].val.clone()
+    let res: Value = materialize_owned(mut vm, move cloned, depth, false)?
+    vm.slots[idx].visiting = false
+    move res
+}
+
+// ---------------------------------------------------------------------------
+// Core VM execution loop
+// ---------------------------------------------------------------------------
+
+/// Execute Pickle opcodes from `data[pos..]` until `OP_STOP`, advancing `pos` past `STOP`.
+priv fn run_vm(mut vm: DecodeStream, data: [u8], mut pos: u64) -> Value fails { PickleError } {
+    let data_len: u64 = data.len()
+    while true {
+        if pos >= data_len {
+            fail .UnexpectedEof
+        }
+        let op: u8 = data[pos]
+        pos += 1u64
+        match op {
+            // --- Framing, protocol, termination ---
+            OP_PROTO => {
+                let ver: u8 = read_u8(data, mut pos)?
+                if ver > PROTOCOL_MAX {
+                    fail .UnsupportedProtocol(ver)
+                }
+                vm.last_protocol = ver
+            },
+            OP_FRAME => {
+                let flen: u64 = read_u64_le(data, mut pos)?
+                if flen > data_len - pos {
+                    fail .UnexpectedEof
+                }
+            },
+            OP_STOP => {
+                let top: VmVal = pop_val(mut vm)?
+                return materialize_owned(mut vm, move top, 0u32, true)?
+            },
+
+            // --- Stack manipulation ---
+            OP_MARK => {
+                if vm.marks.len() >= vm.opts.max_stack {
+                    fail .MemoryLimit
+                }
+                vm.marks.push(vm.stack.len())
+            },
+            OP_POP => {
+                let ml: u64 = vm.marks.len()
+                if ml > 0u64 && vm.stack.len() == vm.marks[ml - 1u64] {
+                    let _ = vm.marks.pop() catch { _ => fail .MissingMark }
+                } else {
+                    let _ = pop_val(mut vm)?
+                }
+            },
+            OP_POP_MARK => {
+                let m: u64 = pop_mark(mut vm)?
+                vm.stack.truncate(m)
+            },
+            OP_DUP => {
+                let slen: u64 = vm.stack.len()
+                if slen <= stack_floor(vm) {
+                    fail .StackUnderflow
+                }
+                if slen >= vm.opts.max_stack {
+                    fail .MemoryLimit
+                }
+                let duped: VmVal = vm.stack[slen - 1u64].clone()
+                bump_refs_in_val(duped, mut vm.slots)
+                vm.stack.push(move duped)
+            },
+
+            // --- Singletons ---
+            OP_NONE => push_val(mut vm, .None)?,
+            OP_NEWTRUE => push_val(mut vm, .Bool(true))?,
+            OP_NEWFALSE => push_val(mut vm, .Bool(false))?,
+
+            // --- Binary numbers (hot path) ---
+            OP_BININT1 => {
+                let b: u8 = read_u8(data, mut pos)?
+                push_val(mut vm, .I64(b.to_i64()))?
+            },
+            OP_BININT2 => {
+                let v: u16 = read_u16_le(data, mut pos)?
+                push_val(mut vm, .I64(v.to_i64()))?
+            },
+            OP_BININT => {
+                let v: i32 = read_i32_le(data, mut pos)?
+                push_val(mut vm, .I64(v.to_i64()))?
+            },
+            OP_BINFLOAT => {
+                let bits: u64 = read_u64_be(data, mut pos)?
+                push_val(mut vm, .F64(std.f64.from_bits(bits)))?
+            },
+            OP_LONG1 => {
+                let n: u64 = read_u8(data, mut pos)?.to_u64()
+                if n > vm.opts.max_bytes {
+                    fail .MemoryLimit
+                }
+                if n > data_len - pos {
+                    fail .UnexpectedEof
+                }
+                let start: u64 = pos
+                pos += n
+                let v: VmVal = decode_twos_comp_le(mut vm, data[start..pos])?
+                push_val(mut vm, move v)?
+            },
+            OP_LONG4 => {
+                let raw_n: i32 = read_i32_le(data, mut pos)?
+                if raw_n < 0i32 {
+                    fail .InvalidInt
+                }
+                let n: u64 = raw_n.to_u64()
+                if n > vm.opts.max_bytes {
+                    fail .MemoryLimit
+                }
+                if n > data_len - pos {
+                    fail .UnexpectedEof
+                }
+                let start: u64 = pos
+                pos += n
+                let v: VmVal = decode_twos_comp_le(mut vm, data[start..pos])?
+                push_val(mut vm, move v)?
+            },
+
+            // --- ASCII numbers (Protocol 0) ---
+            OP_INT => {
+                let bounds: (u64, u64) = read_line_bounds(data, mut pos)?
+                let v: VmVal = decode_text_int(data[bounds.0..bounds.1])?
+                push_val(mut vm, move v)?
+            },
+            OP_LONG => {
+                let bounds: (u64, u64) = read_line_bounds(data, mut pos)?
+                let v: VmVal = decode_text_long(mut vm, data[bounds.0..bounds.1])?
+                push_val(mut vm, move v)?
+            },
+            OP_FLOAT => {
+                let bounds: (u64, u64) = read_line_bounds(data, mut pos)?
+                let f: f64 = decode_text_float(data[bounds.0..bounds.1])?
+                push_val(mut vm, .F64(f))?
+            },
+
+            // --- UTF-8 strings (hot path) ---
+            OP_SHORT_BINUNICODE => {
+                let n: u64 = read_u8(data, mut pos)?.to_u64()
+                if n > vm.opts.max_bytes {
+                    fail .MemoryLimit
+                }
+                if n > data_len - pos {
+                    fail .UnexpectedEof
+                }
+                charge_parse_bytes(mut vm, n)?
+                let start: u64 = pos
+                pos += n
+                let s: str = std.text.from_utf8_slice(data[start..pos]) catch { _ => fail .InvalidUtf8 }
+                push_val(mut vm, .String(move s))?
+            },
+            OP_BINUNICODE => {
+                let n: u64 = read_u32_le(data, mut pos)?.to_u64()
+                if n > vm.opts.max_bytes {
+                    fail .MemoryLimit
+                }
+                if n > data_len - pos {
+                    fail .UnexpectedEof
+                }
+                charge_parse_bytes(mut vm, n)?
+                let start: u64 = pos
+                pos += n
+                let s: str = std.text.from_utf8_slice(data[start..pos]) catch { _ => fail .InvalidUtf8 }
+                push_val(mut vm, .String(move s))?
+            },
+            OP_BINUNICODE8 => {
+                let n: u64 = read_u64_le(data, mut pos)?
+                if n > vm.opts.max_bytes {
+                    fail .MemoryLimit
+                }
+                if n > data_len - pos {
+                    fail .UnexpectedEof
+                }
+                charge_parse_bytes(mut vm, n)?
+                let start: u64 = pos
+                pos += n
+                let s: str = std.text.from_utf8_slice(data[start..pos]) catch { _ => fail .InvalidUtf8 }
+                push_val(mut vm, .String(move s))?
+            },
+
+            // --- Binary bytes & bytearray ---
+            OP_SHORT_BINBYTES => {
+                let n: u64 = read_u8(data, mut pos)?.to_u64()
+                if n > vm.opts.max_bytes {
+                    fail .MemoryLimit
+                }
+                if n > data_len - pos {
+                    fail .UnexpectedEof
+                }
+                charge_parse_bytes(mut vm, n)?
+                let start: u64 = pos
+                pos += n
+                push_val(mut vm, .Bytes(data[start..pos].to_vec()))?
+            },
+            OP_BINBYTES => {
+                let n: u64 = read_u32_le(data, mut pos)?.to_u64()
+                if n > vm.opts.max_bytes {
+                    fail .MemoryLimit
+                }
+                if n > data_len - pos {
+                    fail .UnexpectedEof
+                }
+                charge_parse_bytes(mut vm, n)?
+                let start: u64 = pos
+                pos += n
+                push_val(mut vm, .Bytes(data[start..pos].to_vec()))?
+            },
+            OP_BINBYTES8 | OP_BYTEARRAY8 => {
+                let n: u64 = read_u64_le(data, mut pos)?
+                if n > vm.opts.max_bytes {
+                    fail .MemoryLimit
+                }
+                if n > data_len - pos {
+                    fail .UnexpectedEof
+                }
+                charge_parse_bytes(mut vm, n)?
+                let start: u64 = pos
+                pos += n
+                push_val(mut vm, .Bytes(data[start..pos].to_vec()))?
+            },
+
+            // --- Legacy Protocol 0/1 strings ---
+            OP_SHORT_BINSTRING => {
+                let n: u64 = read_u8(data, mut pos)?.to_u64()
+                if n > vm.opts.max_bytes {
+                    fail .MemoryLimit
+                }
+                if n > data_len - pos {
+                    fail .UnexpectedEof
+                }
+                charge_parse_bytes(mut vm, n)?
+                let start: u64 = pos
+                pos += n
+                if vm.opts.decode_strings {
+                    let s: str = std.text.from_utf8_slice(data[start..pos]) catch { _ => fail .InvalidUtf8 }
+                    push_val(mut vm, .String(move s))?
+                } else {
+                    push_val(mut vm, .Bytes(data[start..pos].to_vec()))?
+                }
+            },
+            OP_BINSTRING => {
+                let raw_n: i32 = read_i32_le(data, mut pos)?
+                if raw_n < 0i32 {
+                    fail .InvalidInt
+                }
+                let n: u64 = raw_n.to_u64()
+                if n > vm.opts.max_bytes {
+                    fail .MemoryLimit
+                }
+                if n > data_len - pos {
+                    fail .UnexpectedEof
+                }
+                charge_parse_bytes(mut vm, n)?
+                let start: u64 = pos
+                pos += n
+                if vm.opts.decode_strings {
+                    let s: str = std.text.from_utf8_slice(data[start..pos]) catch { _ => fail .InvalidUtf8 }
+                    push_val(mut vm, .String(move s))?
+                } else {
+                    push_val(mut vm, .Bytes(data[start..pos].to_vec()))?
+                }
+            },
+            OP_STRING => {
+                let bounds: (u64, u64) = read_line_bounds(data, mut pos)?
+                let v: VmVal = decode_escaped_string(mut vm, data[bounds.0..bounds.1])?
+                push_val(mut vm, move v)?
+            },
+            OP_UNICODE => {
+                let bounds: (u64, u64) = read_line_bounds(data, mut pos)?
+                let v: VmVal = decode_escaped_unicode(mut vm, data[bounds.0..bounds.1])?
+                push_val(mut vm, move v)?
+            },
+
+            // --- Memo saving & loading ---
+            OP_MEMOIZE => {
+                let next_id: u32 = if vm.direct_memo { vm.slots.len().to_u32() } else { vm.id_map.len().to_u32() }
+                memoize_top(mut vm, next_id)?
+            },
+            OP_BINPUT => {
+                let id: u8 = read_u8(data, mut pos)?
+                memoize_top(mut vm, id.to_u32())?
+            },
+            OP_LONG_BINPUT => {
+                let id: u32 = read_u32_le(data, mut pos)?
+                memoize_top(mut vm, id)?
+            },
+            OP_PUT => {
+                let bounds: (u64, u64) = read_line_bounds(data, mut pos)?
+                let id: u32 = parse_ascii_u32(data[bounds.0..bounds.1])?
+                memoize_top(mut vm, id)?
+            },
+            OP_BINGET => {
+                let id: u8 = read_u8(data, mut pos)?
+                push_memo_get(mut vm, id.to_u32())?
+            },
+            OP_LONG_BINGET => {
+                let id: u32 = read_u32_le(data, mut pos)?
+                push_memo_get(mut vm, id)?
+            },
+            OP_GET => {
+                let bounds: (u64, u64) = read_line_bounds(data, mut pos)?
+                let id: u32 = parse_ascii_u32(data[bounds.0..bounds.1])?
+                push_memo_get(mut vm, id)?
+            },
+
+            // --- Tuples ---
+            OP_EMPTY_TUPLE => push_val(mut vm, .Tuple(Vec.new<VmVal>()))?,
+            OP_TUPLE1 => {
+                let a: VmVal = pop_val(mut vm)?
+                let items: Vec<VmVal> = Vec.with_capacity<VmVal>(1u64)
+                items.push(move a)
+                vm.stack.push(.Tuple(move items))
+            },
+            OP_TUPLE2 => {
+                let b: VmVal = pop_val(mut vm)?
+                let a: VmVal = pop_val(mut vm)?
+                let items: Vec<VmVal> = Vec.with_capacity<VmVal>(2u64)
+                items.push(move a)
+                items.push(move b)
+                vm.stack.push(.Tuple(move items))
+            },
+            OP_TUPLE3 => {
+                let c: VmVal = pop_val(mut vm)?
+                let b: VmVal = pop_val(mut vm)?
+                let a: VmVal = pop_val(mut vm)?
+                let items: Vec<VmVal> = Vec.with_capacity<VmVal>(3u64)
+                items.push(move a)
+                items.push(move b)
+                items.push(move c)
+                vm.stack.push(.Tuple(move items))
+            },
+            OP_TUPLE => {
+                let m: u64 = pop_mark(mut vm)?
+                let slen: u64 = vm.stack.len()
+                let count: u64 = slen - m
+                let items: Vec<VmVal> = Vec.with_capacity<VmVal>(count)
+                let i: u64 = m
+                while i < slen {
+                    let it: VmVal = std.Vec.replace(mut vm.stack, i, .None) catch { _ => fail .StackUnderflow }
+                    items.push(move it)
+                    i += 1u64
+                }
+                vm.stack.truncate(m)
+                push_val(mut vm, .Tuple(move items))?
+            },
+
+            // --- Lists ---
+            OP_EMPTY_LIST => push_val(mut vm, .List(Vec.new<VmVal>()))?,
+            OP_LIST => {
+                let m: u64 = pop_mark(mut vm)?
+                let slen: u64 = vm.stack.len()
+                let count: u64 = slen - m
+                let items: Vec<VmVal> = Vec.with_capacity<VmVal>(count)
+                let i: u64 = m
+                while i < slen {
+                    let it: VmVal = std.Vec.replace(mut vm.stack, i, .None) catch { _ => fail .StackUnderflow }
+                    items.push(move it)
+                    i += 1u64
+                }
+                vm.stack.truncate(m)
+                push_val(mut vm, .List(move items))?
+            },
+            OP_APPEND => {
+                let val: VmVal = pop_val(mut vm)?
+                let slen: u64 = vm.stack.len()
+                if slen <= stack_floor(vm) {
+                    fail .StackUnderflow
+                }
+                let tidx: u64 = slen - 1u64
+                let tgt: (VmVal, Option<u64>) = take_target(mut vm, tidx)?
+                match move tgt.0 {
+                    .List(items) => {
+                        items.push(move val)
+                        put_target(mut vm, tidx, tgt.1, .List(move items))?
+                    },
+                    _ => fail .StackUnderflow,
+                }
+            },
+            OP_APPENDS => {
+                let m: u64 = pop_mark(mut vm)?
+                if m == 0u64 || m <= stack_floor(vm) {
+                    fail .StackUnderflow
+                }
+                let tidx: u64 = m - 1u64
+                let slen: u64 = vm.stack.len()
+                let count: u64 = slen - m
+                let tgt: (VmVal, Option<u64>) = take_target(mut vm, tidx)?
+                match move tgt.0 {
+                    .List(items) => {
+                        items.reserve(count)
+                        let i: u64 = m
+                        while i < slen {
+                            let it: VmVal = std.Vec.replace(mut vm.stack, i, .None) catch { _ => fail .StackUnderflow }
+                            items.push(move it)
+                            i += 1u64
+                        }
+                        vm.stack.truncate(m)
+                        put_target(mut vm, tidx, tgt.1, .List(move items))?
+                    },
+                    _ => fail .StackUnderflow,
+                }
+            },
+
+            // --- Dicts ---
+            OP_EMPTY_DICT => push_val(mut vm, .Dict(Vec.new<RawDictItem>()))?,
+            OP_DICT => {
+                let m: u64 = pop_mark(mut vm)?
+                let slen: u64 = vm.stack.len()
+                let count: u64 = slen - m
+                if (count & 1u64) != 0u64 {
+                    fail .StackUnderflow
+                }
+                let pairs: Vec<RawDictItem> = Vec.with_capacity<RawDictItem>(count >> 1u64)
+                let i: u64 = m
+                while i + 1u64 < slen {
+                    let k: VmVal = std.Vec.replace(mut vm.stack, i, .None) catch { _ => fail .StackUnderflow }
+                    let v: VmVal = std.Vec.replace(mut vm.stack, i + 1u64, .None) catch { _ => fail .StackUnderflow }
+                    pairs.push(RawDictItem { key: move k, value: move v })
+                    i += 2u64
+                }
+                vm.stack.truncate(m)
+                push_val(mut vm, .Dict(move pairs))?
+            },
+            OP_SETITEM => {
+                let val: VmVal = pop_val(mut vm)?
+                let key: VmVal = pop_val(mut vm)?
+                let slen: u64 = vm.stack.len()
+                if slen <= stack_floor(vm) {
+                    fail .StackUnderflow
+                }
+                let tidx: u64 = slen - 1u64
+                let tgt: (VmVal, Option<u64>) = take_target(mut vm, tidx)?
+                match move tgt.0 {
+                    .Dict(pairs) => {
+                        pairs.push(RawDictItem { key: move key, value: move val })
+                        put_target(mut vm, tidx, tgt.1, .Dict(move pairs))?
+                    },
+                    _ => fail .StackUnderflow,
+                }
+            },
+            OP_SETITEMS => {
+                let m: u64 = pop_mark(mut vm)?
+                if m == 0u64 || m <= stack_floor(vm) {
+                    fail .StackUnderflow
+                }
+                let slen: u64 = vm.stack.len()
+                let count: u64 = slen - m
+                if (count & 1u64) != 0u64 {
+                    fail .StackUnderflow
+                }
+                let tidx: u64 = m - 1u64
+                let tgt: (VmVal, Option<u64>) = take_target(mut vm, tidx)?
+                match move tgt.0 {
+                    .Dict(pairs) => {
+                        pairs.reserve(count >> 1u64)
+                        let i: u64 = m
+                        while i + 1u64 < slen {
+                            let k: VmVal = std.Vec.replace(mut vm.stack, i, .None) catch { _ => fail .StackUnderflow }
+                            let v: VmVal = std.Vec.replace(mut vm.stack, i + 1u64, .None) catch { _ => fail .StackUnderflow }
+                            pairs.push(RawDictItem { key: move k, value: move v })
+                            i += 2u64
+                        }
+                        vm.stack.truncate(m)
+                        put_target(mut vm, tidx, tgt.1, .Dict(move pairs))?
+                    },
+                    _ => fail .StackUnderflow,
+                }
+            },
+
+            // --- Sets & FrozenSets (Protocol >= 4) ---
+            OP_EMPTY_SET => push_val(mut vm, .Set(Vec.new<VmVal>()))?,
+            OP_ADDITEMS => {
+                let m: u64 = pop_mark(mut vm)?
+                if m == 0u64 || m <= stack_floor(vm) {
+                    fail .StackUnderflow
+                }
+                let tidx: u64 = m - 1u64
+                let slen: u64 = vm.stack.len()
+                let count: u64 = slen - m
+                let tgt: (VmVal, Option<u64>) = take_target(mut vm, tidx)?
+                match move tgt.0 {
+                    .Set(items) => {
+                        items.reserve(count)
+                        let i: u64 = m
+                        while i < slen {
+                            let it: VmVal = std.Vec.replace(mut vm.stack, i, .None) catch { _ => fail .StackUnderflow }
+                            items.push(move it)
+                            i += 1u64
+                        }
+                        vm.stack.truncate(m)
+                        put_target(mut vm, tidx, tgt.1, .Set(move items))?
+                    },
+                    _ => fail .StackUnderflow,
+                }
+            },
+            OP_FROZENSET => {
+                let m: u64 = pop_mark(mut vm)?
+                let slen: u64 = vm.stack.len()
+                let count: u64 = slen - m
+                let items: Vec<VmVal> = Vec.with_capacity<VmVal>(count)
+                let i: u64 = m
+                while i < slen {
+                    let it: VmVal = std.Vec.replace(mut vm.stack, i, .None) catch { _ => fail .StackUnderflow }
+                    items.push(move it)
+                    i += 1u64
+                }
+                vm.stack.truncate(m)
+                push_val(mut vm, .FrozenSet(move items))?
+            },
+
+            // --- Globals & anti-RCE guard ---
+            OP_GLOBAL => {
+                if !vm.opts.allow_safe_builtins {
+                    fail .UnsupportedGlobal
+                }
+                let mod_b: (u64, u64) = read_line_bounds(data, mut pos)?
+                let glob_b: (u64, u64) = read_line_bounds(data, mut pos)?
+                let sg: SafeGlobal = match_safe_global(data[mod_b.0..mod_b.1], data[glob_b.0..glob_b.1])?
+                push_val(mut vm, .Global(sg))?
+            },
+            OP_STACK_GLOBAL => {
+                if !vm.opts.allow_safe_builtins {
+                    fail .UnsupportedGlobal
+                }
+                let glob_raw: VmVal = pop_val(mut vm)?
+                let mod_raw: VmVal = pop_val(mut vm)?
+                let glob_v: VmVal = resolve_eager(mut vm, move glob_raw)?
+                let mod_v: VmVal = resolve_eager(mut vm, move mod_raw)?
+                match (move mod_v, move glob_v) {
+                    (.String(m), .String(g)) => {
+                        let sg: SafeGlobal = match_safe_global(m, g)?
+                        push_val(mut vm, .Global(sg))?
+                    },
+                    _ => fail .StackUnderflow,
+                }
+            },
+            OP_REDUCE => {
+                if !vm.opts.allow_safe_builtins {
+                    fail .UnsupportedGlobal
+                }
+                let args_raw: VmVal = pop_val(mut vm)?
+                let fn_raw: VmVal = pop_val(mut vm)?
+                let args_v: VmVal = resolve_eager(mut vm, move args_raw)?
+                let fn_v: VmVal = resolve_eager(mut vm, move fn_raw)?
+                match (move fn_v, move args_v) {
+                    (.Global(sg), .Tuple(args)) => {
+                        let built: VmVal = apply_safe_reduce(mut vm, sg, move args)?
+                        push_val(mut vm, move built)?
+                    },
+                    (.Global(_), _) => fail .StackUnderflow,
+                    _ => fail .UnsupportedGlobal,
+                }
+            },
+            OP_BUILD | OP_NEWOBJ | OP_NEWOBJ_EX | OP_INST | OP_OBJ => {
+                fail .UnsupportedGlobal
+            },
+
+            // --- Anything else is invalid/unsupported ---
+            _ => fail .InvalidOpcode(op),
+        }
+    }
+    fail .UnexpectedEof
+}
+
+// ---------------------------------------------------------------------------
+// Public entry points
+// ---------------------------------------------------------------------------
+
+/// Decode one Pickle object from `data` starting at `pos`, advancing `pos` past `OP_STOP`.
+/// Resets the VM memo and stack before decoding; ignores trailing bytes after `OP_STOP`.
+pub fn DecodeStream.decode_next(mut vm: DecodeStream, data: [u8], mut pos: u64) -> Value fails { PickleError } {
+    vm.reset_memo()
+    run_vm(mut vm, data, mut pos)?
+}
+
+/// Decode a complete Pickle buffer using this reusable `DecodeStream`.
+/// Enforces `vm.opts.strict_trailing` after `OP_STOP`.
+pub fn DecodeStream.decode_slice(mut vm: DecodeStream, data: [u8]) -> Value fails { PickleError } {
+    vm.reset_memo()
+    let pos: u64 = 0u64
+    let val: Value = run_vm(mut vm, data, mut pos)?
+    if vm.opts.strict_trailing && pos < data.len() {
+        fail .TrailingBytes
+    }
+    move val
+}
+
+/// Decode a complete Python Pickle buffer (`v0..v5`) with default safe `DeOptions`.
+pub fn from_slice(data: [u8]) -> Value fails { PickleError } {
+    from_slice_with_options(data, DeOptions.default())?
+}
+
+/// Decode a complete Python Pickle buffer (`v0..v5`) with custom `DeOptions`.
+pub fn from_slice_with_options(data: [u8], opts: DeOptions) -> Value fails { PickleError } {
+    let vm: DecodeStream = DecodeStream.new(opts)
+    vm.decode_slice(data)?
+}

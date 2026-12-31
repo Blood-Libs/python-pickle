@@ -1,0 +1,725 @@
+/// Comprehensive unit, protocol (v0..v5), security (anti-RCE), and anti-DoS tests
+/// for the `python_pickle` VM deserializer.
+namespace python_pickle
+
+priv fn expect_err(data: [u8], opts: DeOptions, want: PickleError) {
+    let got: Option<PickleError> = try {
+        let _ = from_slice_with_options(data, opts)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert got == .Some(want)
+}
+
+test "proto0_primitives_and_bools" {
+    // None
+    assert from_slice(b"N.")? == .None
+    // Protocol 0/1 bools: I00\n and I01\n
+    assert from_slice(b"I00\n.")? == .Bool(false)
+    assert from_slice(b"I01\n.")? == .Bool(true)
+    // ASCII INT (positive, negative, leading +)
+    assert from_slice(b"I42\n.")? == .I64(42i64)
+    assert from_slice(b"I-9876543210\n.")? == .I64(-9_876_543_210i64)
+    assert from_slice(b"I+123\r\n.")? == .I64(123i64)
+    // ASCII LONG fitting in i64 and exceeding i64
+    assert from_slice(b"L9223372036854775807L\n.")? == .I64(9_223_372_036_854_775_807i64)
+    assert from_slice(b"L-9223372036854775808L\n.")? == .I64(-9_223_372_036_854_775_808i64)
+    // 2^63 = 9223372036854775808 -> BigInt([0,0,0,0,0,0,0,0x80,0x00])
+    assert from_slice(b"L9223372036854775808L\n.")? == .BigInt([0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0x80u8, 0x00u8])
+    // -2^63 - 1 = -9223372036854775809 -> BigInt([0xff,..,0x7f,0xff])
+    assert from_slice(b"L-9223372036854775809L\n.")? == .BigInt([0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x7Fu8, 0xFFu8])
+    // ASCII FLOAT
+    assert from_slice(b"F3.25\n.")? == .F64(3.25f64)
+    assert from_slice(b"F-0.125\n.")? == .F64(-0.125f64)
+    assert from_slice(b"Finf\n.")? == .F64(std.f64.INFINITY)
+    assert from_slice(b"F-inf\n.")? == .F64(std.f64.NEG_INFINITY)
+    let nan_v: Value = from_slice(b"Fnan\n.")?
+    assert std.f64.is_nan(nan_v.as_f64() ?? 0.0f64)
+}
+
+test "proto0_strings_and_escapes" {
+    // Default decode_strings = false -> Bytes
+    let raw: Value = from_slice(b"S'a\\nb\\tc\\\\d\\'e\\x41\\102'\n.")?
+    assert raw == .Bytes([97u8, 10u8, 98u8, 9u8, 99u8, 92u8, 100u8, 39u8, 101u8, 65u8, 66u8])
+
+    // Double quotes and \a \b \v \f \r with decode_strings = true -> String
+    let opts: DeOptions = DeOptions { decode_strings: true }
+    let s: Value = from_slice_with_options(b"S\"hi\\r\\n\\\"ok\\\"\"\n.", opts)?
+    assert s == .String("hi\r\n\"ok\"")
+}
+
+test "proto0_unicode_raw_escapes" {
+    // \u00e9 (é), \u005c (\), \U0001f680 (🚀)
+    let v: Value = from_slice(b"Vcaf\\u00e9 \\u005c \\U0001f680\n.")?
+    assert v == .String("café \\ 🚀")
+
+    // Raw Latin-1 byte 0xE9 inside UNICODE line -> UTF-8 "é"
+    let latin_wire: [u8; 4] = [OP_UNICODE, 0xE9u8, 0x0Au8, OP_STOP]
+    assert from_slice(latin_wire)? == .String("é")
+}
+
+test "proto0_containers_and_put_get" {
+    // (l p0 I10 a I20 a d ... -> list [10, 20], tuple (g0, g0)
+    let v: Value = from_slice(b"((I10\nI20\nlp0\ng0\nt.")?
+    let inner: Value = .List([.I64(10i64), .I64(20i64)])
+    assert v == .Tuple([inner.clone(), move inner])
+
+    // Dict via MARK ... DICT
+    let dv: Value = from_slice(b"(Vk1\nI1\nVk2\nI2\nd.")?
+    assert dv == .Dict([
+        DictItem.new(.String("k1"), .I64(1i64)),
+        DictItem.new(.String("k2"), .I64(2i64)),
+    ])
+}
+
+test "proto1_binary_ints_floats_strings_and_memo" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    // Build dict with BININT1, BININT2, BININT, BINFLOAT, SHORT_BINSTRING, BINSTRING, BINUNICODE, BINPUT/BINGET
+    b.push_byte(OP_EMPTY_DICT)
+    b.push_byte(OP_BINPUT)
+    b.push_byte(0u8)
+    b.push_byte(OP_MARK)
+
+    // "a" -> BININT1 250
+    b.push_byte(OP_BINUNICODE)
+    b.push_u32_le(1u32)
+    b.push_str("a")
+    b.push_byte(OP_BININT1)
+    b.push_byte(250u8)
+
+    // "b" -> BININT2 60000
+    b.push_byte(OP_BINUNICODE)
+    b.push_u32_le(1u32)
+    b.push_str("b")
+    b.push_byte(OP_BININT2)
+    b.push_u16_le(60000u16)
+
+    // "c" -> BININT -2147483648
+    b.push_byte(OP_BINUNICODE)
+    b.push_u32_le(1u32)
+    b.push_str("c")
+    b.push_byte(OP_BININT)
+    b.push_u32_le(0x8000_0000u32)
+
+    // "d" -> BINFLOAT -12.75
+    b.push_byte(OP_BINUNICODE)
+    b.push_u32_le(1u32)
+    b.push_str("d")
+    b.push_byte(OP_BINFLOAT)
+    b.push_u64_be(std.f64.to_bits(-12.75f64))
+
+    // "e" -> SHORT_BINSTRING [0, 255]
+    b.push_byte(OP_BINUNICODE)
+    b.push_u32_le(1u32)
+    b.push_str("e")
+    b.push_byte(OP_SHORT_BINSTRING)
+    b.push_byte(2u8)
+    b.push_byte(0u8)
+    b.push_byte(255u8)
+
+    // "f" -> BINSTRING "xyz" (stored in LONG_BINPUT 1, fetched via LONG_BINGET 1)
+    b.push_byte(OP_BINUNICODE)
+    b.push_u32_le(1u32)
+    b.push_str("f")
+    b.push_byte(OP_BINSTRING)
+    b.push_u32_le(3u32)
+    b.push_str("xyz")
+    b.push_byte(OP_LONG_BINPUT)
+    b.push_u32_le(1u32)
+
+    // "g" -> LONG_BINGET 1
+    b.push_byte(OP_BINUNICODE)
+    b.push_u32_le(1u32)
+    b.push_str("g")
+    b.push_byte(OP_LONG_BINGET)
+    b.push_u32_le(1u32)
+
+    b.push_byte(OP_SETITEMS)
+    b.push_byte(OP_STOP)
+
+    let v: Value = from_slice(b.view_of())?
+    assert v == .Dict([
+        DictItem.new(.String("a"), .I64(250i64)),
+        DictItem.new(.String("b"), .I64(60000i64)),
+        DictItem.new(.String("c"), .I64(-2_147_483_648i64)),
+        DictItem.new(.String("d"), .F64(-12.75f64)),
+        DictItem.new(.String("e"), .Bytes([0u8, 255u8])),
+        DictItem.new(.String("f"), .Bytes([120u8, 121u8, 122u8])),
+        DictItem.new(.String("g"), .Bytes([120u8, 121u8, 122u8])),
+    ])
+
+    // With decode_strings: true, "f" becomes UTF-8 String (if valid UTF-8)
+    let b2: std.bytes.Bytes = std.bytes.Bytes.new()
+    b2.push_byte(OP_SHORT_BINSTRING)
+    b2.push_byte(4u8)
+    b2.push_str("test")
+    b2.push_byte(OP_STOP)
+    assert from_slice_with_options(b2.view_of(), DeOptions { decode_strings: true })? == .String("test")
+}
+
+test "proto2_booleans_tuples_long1_and_long4" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(OP_PROTO)
+    b.push_byte(2u8)
+    b.push_byte(OP_MARK)
+    b.push_byte(OP_NEWTRUE)
+    b.push_byte(OP_NEWFALSE)
+    // TUPLE1(EMPTY_TUPLE)
+    b.push_byte(OP_EMPTY_TUPLE)
+    b.push_byte(OP_TUPLE1)
+    // TUPLE2(1, 2)
+    b.push_byte(OP_BININT1)
+    b.push_byte(1u8)
+    b.push_byte(OP_BININT1)
+    b.push_byte(2u8)
+    b.push_byte(OP_TUPLE2)
+    // TUPLE3(3, 4, 5)
+    b.push_byte(OP_BININT1)
+    b.push_byte(3u8)
+    b.push_byte(OP_BININT1)
+    b.push_byte(4u8)
+    b.push_byte(OP_BININT1)
+    b.push_byte(5u8)
+    b.push_byte(OP_TUPLE3)
+    // LONG1(0 bytes) -> 0
+    b.push_byte(OP_LONG1)
+    b.push_byte(0u8)
+    // LONG1 non-minimal padded +1 (10 bytes -> normalizes to I64(1))
+    b.push_byte(OP_LONG1)
+    b.push_byte(10u8)
+    b.push_byte(1u8)
+    for _ in 0..9 { b.push_byte(0u8) }
+    // LONG1 i64::MIN (8 bytes)
+    b.push_byte(OP_LONG1)
+    b.push_byte(8u8)
+    b.push_u64_le(0x8000_0000_0000_0000u64)
+    // LONG1 +2^63 (9 bytes -> BigInt)
+    b.push_byte(OP_LONG1)
+    b.push_byte(9u8)
+    b.push_u64_le(0x8000_0000_0000_0000u64)
+    b.push_byte(0x00u8)
+    // LONG4 negative 10-byte BigInt
+    b.push_byte(OP_LONG4)
+    b.push_u32_le(10u32)
+    b.push_bytes([0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8, 0x09u8, 0x80u8])
+    b.push_byte(OP_LIST)
+    b.push_byte(OP_STOP)
+
+    let v: Value = from_slice(b.view_of())?
+    assert v == .List([
+        .Bool(true),
+        .Bool(false),
+        .Tuple([.Tuple([])]),
+        .Tuple([.I64(1i64), .I64(2i64)]),
+        .Tuple([.I64(3i64), .I64(4i64), .I64(5i64)]),
+        .I64(0i64),
+        .I64(1i64),
+        .I64(-9_223_372_036_854_775_808i64),
+        .BigInt([0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0x80u8, 0x00u8]),
+        .BigInt([0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8, 0x09u8, 0x80u8]),
+    ])
+}
+
+test "proto3_binbytes_and_short_binbytes" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(OP_PROTO)
+    b.push_byte(3u8)
+    b.push_byte(OP_SHORT_BINBYTES)
+    b.push_byte(4u8)
+    b.push_bytes([0x00u8, 0xFFu8, 0xFEu8, 0x7Fu8])
+    b.push_byte(OP_BINBYTES)
+    b.push_u32_le(3u32)
+    b.push_bytes([0xDEu8, 0xADu8, 0xBEu8])
+    b.push_byte(OP_TUPLE2)
+    b.push_byte(OP_STOP)
+
+    let v: Value = from_slice(b.view_of())?
+    assert v == .Tuple([
+        .Bytes([0x00u8, 0xFFu8, 0xFEu8, 0x7Fu8]),
+        .Bytes([0xDEu8, 0xADu8, 0xBEu8]),
+    ])
+}
+
+test "proto4_frame_memoize_sets_frozensets_and_8byte_lens" {
+    // Two consecutive FRAMEs in a single Protocol 4 stream
+    let f1: std.bytes.Bytes = std.bytes.Bytes.new()
+    f1.push_byte(OP_EMPTY_DICT)
+    f1.push_byte(OP_MEMOIZE) // slot 0
+    f1.push_byte(OP_MARK)
+    f1.push_byte(OP_SHORT_BINUNICODE)
+    f1.push_byte(3u8)
+    f1.push_str("set")
+    f1.push_byte(OP_MEMOIZE) // slot 1
+    f1.push_byte(OP_EMPTY_SET)
+    f1.push_byte(OP_MEMOIZE) // slot 2
+    f1.push_byte(OP_MARK)
+    f1.push_byte(OP_BININT1)
+    f1.push_byte(10u8)
+    f1.push_byte(OP_BININT1)
+    f1.push_byte(20u8)
+    f1.push_byte(OP_ADDITEMS)
+
+    let f2: std.bytes.Bytes = std.bytes.Bytes.new()
+    f2.push_byte(OP_BINUNICODE8)
+    f2.push_u64_le(6u64)
+    f2.push_str("frozen")
+    f2.push_byte(OP_MARK)
+    f2.push_byte(OP_BINGET)
+    f2.push_byte(1u8) // "set"
+    f2.push_byte(OP_BINBYTES8)
+    f2.push_u64_le(2u64)
+    f2.push_bytes([0xAAu8, 0x55u8])
+    f2.push_byte(OP_FROZENSET)
+    f2.push_byte(OP_SETITEMS)
+    f2.push_byte(OP_STOP)
+
+    let wire: std.bytes.Bytes = std.bytes.Bytes.new()
+    wire.push_byte(OP_PROTO)
+    wire.push_byte(4u8)
+    wire.push_byte(OP_FRAME)
+    wire.push_u64_le(f1.len())
+    wire.push_bytes(f1.view_of())
+    wire.push_byte(OP_FRAME)
+    wire.push_u64_le(f2.len())
+    wire.push_bytes(f2.view_of())
+
+    let vm: DecodeStream = DecodeStream.default()
+    let v: Value = vm.decode_slice(wire.view_of())?
+    assert vm.last_protocol() == 4u8
+    assert v == .Dict([
+        DictItem.new(.String("set"), .Set([.I64(10i64), .I64(20i64)])),
+        DictItem.new(.String("frozen"), .FrozenSet([.String("set"), .Bytes([0xAAu8, 0x55u8])])),
+    ])
+}
+
+test "proto5_bytearray8" {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    body.push_byte(OP_BYTEARRAY8)
+    body.push_u64_le(5u64)
+    body.push_bytes([1u8, 2u8, 3u8, 4u8, 5u8])
+    body.push_byte(OP_BYTEARRAY8)
+    body.push_u64_le(0u64)
+    body.push_byte(OP_TUPLE2)
+    body.push_byte(OP_STOP)
+
+    let wire: std.bytes.Bytes = std.bytes.Bytes.new()
+    wire.push_byte(OP_PROTO)
+    wire.push_byte(5u8)
+    wire.push_byte(OP_FRAME)
+    wire.push_u64_le(body.len())
+    wire.push_bytes(body.view_of())
+
+    let vm: DecodeStream = DecodeStream.default()
+    let v: Value = vm.decode_slice(wire.view_of())?
+    assert vm.last_protocol() == 5u8
+    assert v == .Tuple([.Bytes([1u8, 2u8, 3u8, 4u8, 5u8]), .Bytes([])])
+}
+
+test "shared_memo_dag_and_late_mutation" {
+    // Shared container whose child is a unique memo slot: a = [s]; (a, a)
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(OP_PROTO)
+    b.push_byte(4u8)
+    b.push_byte(OP_EMPTY_LIST)
+    b.push_byte(OP_MEMOIZE) // slot 0: list a
+    b.push_byte(OP_SHORT_BINUNICODE)
+    b.push_byte(26u8)
+    b.push_str("heap-allocated-string-1234")
+    b.push_byte(OP_MEMOIZE) // slot 1: unique inside a (refs == 1)
+    b.push_byte(OP_APPEND)
+    b.push_byte(OP_BINGET)
+    b.push_byte(0u8)
+    b.push_byte(OP_TUPLE2)
+    b.push_byte(OP_STOP)
+
+    let v: Value = from_slice(b.view_of())?
+    let expected_list: Value = .List([.String("heap-allocated-string-1234")])
+    assert v == .Tuple([expected_list.clone(), move expected_list])
+
+    // Late mutation of memoized dict AFTER it was appended to outer list
+    let b2: std.bytes.Bytes = std.bytes.Bytes.new()
+    b2.push_byte(OP_PROTO)
+    b2.push_byte(4u8)
+    b2.push_byte(OP_EMPTY_LIST)
+    b2.push_byte(OP_MEMOIZE) // slot 0: outer list
+    b2.push_byte(OP_EMPTY_DICT)
+    b2.push_byte(OP_MEMOIZE) // slot 1: inner dict (empty when appended!)
+    b2.push_byte(OP_APPEND)
+    b2.push_byte(OP_BINGET)
+    b2.push_byte(1u8)
+    b2.push_byte(OP_SHORT_BINUNICODE)
+    b2.push_byte(4u8)
+    b2.push_str("late")
+    b2.push_byte(OP_BININT1)
+    b2.push_byte(77u8)
+    b2.push_byte(OP_SETITEM)
+    b2.push_byte(OP_POP) // drop extra ref to dict; outer list remains on stack
+    b2.push_byte(OP_STOP)
+
+    let v2: Value = from_slice(b2.view_of())?
+    assert v2 == .List([.Dict([DictItem.new(.String("late"), .I64(77i64))])])
+}
+
+test "sparse_and_out_of_order_put_get" {
+    // Huge sparse LONG_BINPUT ID must not allocate 2B slots!
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(OP_SHORT_BINUNICODE)
+    b.push_byte(6u8)
+    b.push_str("sparse")
+    b.push_byte(OP_LONG_BINPUT)
+    b.push_u32_le(0x7FFF_1234u32)
+    b.push_byte(OP_LONG_BINGET)
+    b.push_u32_le(0x7FFF_1234u32)
+    // Also overwrite same ID with another value and verify old ref keeps old value
+    b.push_byte(OP_BININT1)
+    b.push_byte(99u8)
+    b.push_byte(OP_LONG_BINPUT)
+    b.push_u32_le(0x7FFF_1234u32)
+    b.push_byte(OP_TUPLE3)
+    b.push_byte(OP_STOP)
+
+    let v: Value = from_slice(b.view_of())?
+    assert v == .Tuple([.String("sparse"), .String("sparse"), .I64(99i64)])
+}
+
+test "dup_pop_and_pop_mark" {
+    // DUP of a memoized value and DUP of a tuple containing a MemoRef
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(OP_SHORT_BINUNICODE)
+    b.push_byte(3u8)
+    b.push_str("dup")
+    b.push_byte(OP_MEMOIZE)
+    b.push_byte(OP_DUP)
+    b.push_byte(OP_TUPLE2)
+    b.push_byte(OP_DUP)
+    b.push_byte(OP_TUPLE2)
+    b.push_byte(OP_STOP)
+    let pair: Value = .Tuple([.String("dup"), .String("dup")])
+    assert from_slice(b.view_of())? == .Tuple([pair.clone(), move pair])
+
+    // POP discards empty MARK; POP_MARK discards items down to MARK
+    let b2: std.bytes.Bytes = std.bytes.Bytes.new()
+    b2.push_byte(OP_BININT1)
+    b2.push_byte(7u8)
+    b2.push_byte(OP_MARK)
+    b2.push_byte(OP_POP) // pops empty mark
+    b2.push_byte(OP_MARK)
+    b2.push_byte(OP_BININT1)
+    b2.push_byte(11u8)
+    b2.push_byte(OP_BININT1)
+    b2.push_byte(22u8)
+    b2.push_byte(OP_POP_MARK) // drops 11, 22, and mark
+    b2.push_byte(OP_STOP)
+    assert from_slice(b2.view_of())? == .I64(7i64)
+}
+
+test "decode_stream_multi_object_stream" {
+    // Exact 2-object Protocol 4 stream from serde-pickle doctest
+    let stream: [u8; 41] = [
+        0x80u8, 0x04u8, 0x95u8, 0x09u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x8Cu8, 0x05u8, 0x48u8, 0x65u8, 0x6Cu8,
+        0x6Cu8, 0x6Fu8, 0x94u8, 0x2Eu8, 0x80u8, 0x04u8, 0x95u8, 0x0Au8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x8Cu8,
+        0x06u8, 0x70u8, 0x69u8, 0x63u8, 0x6Bu8, 0x6Cu8, 0x65u8, 0x94u8,
+        0x2Eu8,
+    ]
+    let vm: DecodeStream = DecodeStream.default()
+    let pos: u64 = 0u64
+    let v1: Value = vm.decode_next(stream, mut pos)?
+    assert v1 == .String("Hello")
+    assert pos == 20u64
+    let v2: Value = vm.decode_next(stream, mut pos)?
+    assert v2 == .String("pickle")
+    assert pos == 41u64
+}
+
+test "safe_builtins_set_frozenset_bytearray_and_codecs" {
+    // Protocol 3: builtins.set([1, 2])
+    let v_set: Value = from_slice(b"\x80\x03cbuiltins\nset\n](K\x01K\x02e\x85R.")?
+    assert v_set == .Set([.I64(1i64), .I64(2i64)])
+
+    // Protocol 2: __builtin__.frozenset([3])
+    let v_fset: Value = from_slice(b"\x80\x02c__builtin__\nfrozenset\n]K\x03a\x85R.")?
+    assert v_fset == .FrozenSet([.I64(3i64)])
+
+    // Protocol 4: STACK_GLOBAL builtins.bytearray(b"\x01\xff")
+    let v_ba: Value = from_slice(b"\x80\x04\x8c\x08builtins\x8c\x09bytearray\x93C\x02\x01\xff\x85R.")?
+    assert v_ba == .Bytes([0x01u8, 0xFFu8])
+
+    // Protocol 2: _codecs.encode("\x00\u00ff", "latin1")
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(OP_PROTO)
+    b.push_byte(2u8)
+    b.push_byte(OP_GLOBAL)
+    b.push_str("_codecs\nencode\n")
+    b.push_byte(OP_BINUNICODE)
+    b.push_u32_le(3u32)
+    b.push_bytes([0x00u8, 0xC3u8, 0xBFu8]) // U+0000, U+00FF
+    b.push_byte(OP_BINUNICODE)
+    b.push_u32_le(6u32)
+    b.push_str("latin1")
+    b.push_byte(OP_TUPLE2)
+    b.push_byte(OP_REDUCE)
+    b.push_byte(OP_STOP)
+    assert from_slice(b.view_of())? == .Bytes([0x00u8, 0xFFu8])
+}
+
+test "security_rejects_rce_globals_and_object_opcodes" {
+    let opts: DeOptions = DeOptions.default()
+    // Classic RCE payloads
+    expect_err(b"cposix\nsystem\n(S'id'\ntR.", opts, .UnsupportedGlobal)
+    expect_err(b"cos\nsystem\n(S'whoami'\ntR.", opts, .UnsupportedGlobal)
+    expect_err(b"csubprocess\nPopen\n(S'sh'\ntR.", opts, .UnsupportedGlobal)
+    expect_err(b"cbuiltins\neval\n(S'1+1'\ntR.", opts, .UnsupportedGlobal)
+    expect_err(b"cbuiltins\nexec\n(S'pass'\ntR.", opts, .UnsupportedGlobal)
+    expect_err(b"cbuiltins\n__import__\n(S'os'\ntR.", opts, .UnsupportedGlobal)
+    // Protocol 4 STACK_GLOBAL RCE
+    expect_err(b"\x80\x04\x8c\x02os\x8c\x06system\x93\x8c\x02id\x85R.", opts, .UnsupportedGlobal)
+    // Un-reduced safe global left on stack
+    expect_err(b"cbuiltins\nset\n.", opts, .UnsupportedGlobal)
+    // REDUCE with non-global callable
+    expect_err(b"K\x01)R.", opts, .UnsupportedGlobal)
+    // Object construction opcodes unconditionally rejected
+    expect_err(b"}b.", opts, .UnsupportedGlobal)
+    expect_err(b"N)\x81.", opts, .UnsupportedGlobal)
+    expect_err(b"N)}\x92.", opts, .UnsupportedGlobal)
+    expect_err(b"(imod\nCls\n.", opts, .UnsupportedGlobal)
+    expect_err(b"(No.", opts, .UnsupportedGlobal)
+}
+
+test "security_strict_no_globals_mode" {
+    let strict: DeOptions = DeOptions.strict_no_globals()
+    expect_err(b"\x80\x03cbuiltins\nset\n])\x85R.", strict, .UnsupportedGlobal)
+    expect_err(b"\x80\x04\x8c\x08builtins\x8c\x03set\x93)\x85R.", strict, .UnsupportedGlobal)
+    expect_err(b"N)R.", strict, .UnsupportedGlobal)
+}
+
+test "dos_exponential_memoize_pickle_bomb" {
+    // Construct a 28-level exponential MEMOIZE DAG (2^28 > 268M nodes in < 160 bytes!)
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(OP_PROTO)
+    b.push_byte(4u8)
+    b.push_byte(OP_BININT1)
+    b.push_byte(1u8)
+    b.push_byte(OP_MEMOIZE) // slot 0
+    let level: u8 = 0u8
+    while level < 28u8 {
+        b.push_byte(OP_BINGET)
+        b.push_byte(level)
+        b.push_byte(OP_TUPLE2)
+        b.push_byte(OP_MEMOIZE) // slot level + 1
+        level += 1u8
+    }
+    b.push_byte(OP_STOP)
+
+    let opts: DeOptions = DeOptions { max_items: 10_000u64 }
+    expect_err(b.view_of(), opts, .MemoryLimit)
+}
+
+test "dos_cyclic_self_referential_structures" {
+    // Self-referential list: a = []; a.append(a)
+    let b_list: std.bytes.Bytes = std.bytes.Bytes.new()
+    b_list.push_byte(OP_PROTO)
+    b_list.push_byte(4u8)
+    b_list.push_byte(OP_EMPTY_LIST)
+    b_list.push_byte(OP_MEMOIZE)
+    b_list.push_byte(OP_BINGET)
+    b_list.push_byte(0u8)
+    b_list.push_byte(OP_APPEND)
+    b_list.push_byte(OP_STOP)
+    expect_err(b_list.view_of(), DeOptions.default(), .RecursionLimit)
+
+    // Self-referential dict: d = {}; d["self"] = d
+    let b_dict: std.bytes.Bytes = std.bytes.Bytes.new()
+    b_dict.push_byte(OP_PROTO)
+    b_dict.push_byte(4u8)
+    b_dict.push_byte(OP_EMPTY_DICT)
+    b_dict.push_byte(OP_MEMOIZE)
+    b_dict.push_byte(OP_SHORT_BINUNICODE)
+    b_dict.push_byte(4u8)
+    b_dict.push_str("self")
+    b_dict.push_byte(OP_BINGET)
+    b_dict.push_byte(0u8)
+    b_dict.push_byte(OP_SETITEM)
+    b_dict.push_byte(OP_STOP)
+    expect_err(b_dict.view_of(), DeOptions.default(), .RecursionLimit)
+}
+
+test "dos_limits_stack_memo_bytes_and_depth" {
+    // max_stack exceeded
+    expect_err(b"NNNNN.", DeOptions { max_stack: 3u64 }, .MemoryLimit)
+
+    // max_memo exceeded
+    expect_err(b"K\x01\x94K\x02\x94K\x03\x94\x87.", DeOptions { max_memo: 2u64 }, .MemoryLimit)
+
+    // max_bytes exceeded by single huge length prefix (no allocation attempted)
+    let huge_prefix: std.bytes.Bytes = std.bytes.Bytes.new()
+    huge_prefix.push_byte(OP_BINBYTES)
+    huge_prefix.push_u32_le(100_000u32)
+    huge_prefix.push_byte(OP_STOP)
+    expect_err(huge_prefix.view_of(), DeOptions { max_bytes: 1024u64 }, .MemoryLimit)
+
+    // max_bytes exceeded by repeated BINGET amplification of a 100-byte blob
+    let amp: std.bytes.Bytes = std.bytes.Bytes.new()
+    amp.push_byte(OP_PROTO)
+    amp.push_byte(4u8)
+    amp.push_byte(OP_MARK)
+    amp.push_byte(OP_SHORT_BINBYTES)
+    amp.push_byte(100u8)
+    for _ in 0..100 { amp.push_byte(0x41u8) }
+    amp.push_byte(OP_MEMOIZE)
+    for _ in 0..15 {
+        amp.push_byte(OP_BINGET)
+        amp.push_byte(0u8)
+    }
+    amp.push_byte(OP_LIST)
+    amp.push_byte(OP_STOP)
+    expect_err(amp.view_of(), DeOptions { max_bytes: 1000u64 }, .MemoryLimit)
+
+    // max_depth exceeded
+    let deep: std.bytes.Bytes = std.bytes.Bytes.new()
+    deep.push_byte(OP_NONE)
+    for _ in 0..10 { deep.push_byte(OP_TUPLE1) }
+    deep.push_byte(OP_STOP)
+    expect_err(deep.view_of(), DeOptions { max_depth: 5u32 }, .RecursionLimit)
+}
+
+test "error_taxonomy_complete" {
+    let opts: DeOptions = DeOptions.default()
+    // UnexpectedEof
+    expect_err([], opts, .UnexpectedEof)
+    expect_err(b"N", opts, .UnexpectedEof)
+    expect_err(b"J\x01\x02", opts, .UnexpectedEof)
+    expect_err(b"\x80\x04\x95\xFF\x00\x00\x00\x00\x00\x00\x00N.", opts, .UnexpectedEof)
+    // InvalidOpcode
+    expect_err([0xFFu8, OP_STOP], opts, .InvalidOpcode(0xFFu8))
+    expect_err([0x01u8, OP_STOP], opts, .InvalidOpcode(0x01u8))
+    // UnsupportedProtocol
+    expect_err([OP_PROTO, 6u8, OP_NONE, OP_STOP], opts, .UnsupportedProtocol(6u8))
+    expect_err([OP_PROTO, 255u8, OP_NONE, OP_STOP], opts, .UnsupportedProtocol(255u8))
+    // StackUnderflow
+    expect_err(b".", opts, .StackUnderflow)
+    expect_err(b"N\x86.", opts, .StackUnderflow)
+    expect_err(b"NNa.", opts, .StackUnderflow)
+    expect_err(b"(Nd.", opts, .StackUnderflow) // odd dict items
+    expect_err(b"(N\x86.", opts, .StackUnderflow) // cannot pop across MARK
+    // MissingMark
+    expect_err(b"l.", opts, .MissingMark)
+    expect_err(b"t.", opts, .MissingMark)
+    expect_err(b"d.", opts, .MissingMark)
+    expect_err(b"1.", opts, .MissingMark)
+    expect_err(b"]e.", opts, .MissingMark)
+    expect_err(b"\x91.", opts, .MissingMark)
+    // InvalidMemoIndex
+    expect_err(b"h\x63.", opts, .InvalidMemoIndex(99u32))
+    expect_err(b"g42\n.", opts, .InvalidMemoIndex(42u32))
+    // InvalidUtf8
+    expect_err([OP_SHORT_BINUNICODE, 2u8, 0xFFu8, 0xFEu8, OP_STOP], opts, .InvalidUtf8)
+    expect_err(b"V\\ud800\n.", opts, .InvalidUtf8) // UTF-16 surrogate invalid scalar
+    // InvalidInt
+    expect_err(b"Iabc\n.", opts, .InvalidInt)
+    expect_err(b"L--5L\n.", opts, .InvalidInt)
+    expect_err([OP_LONG4, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, OP_STOP], opts, .InvalidInt)
+    expect_err([OP_BINSTRING, 0xFEu8, 0xFFu8, 0xFFu8, 0xFFu8, OP_STOP], opts, .InvalidInt)
+    // InvalidFloat
+    expect_err(b"Fnot_a_float\n.", opts, .InvalidFloat)
+    // TrailingBytes (strict vs relaxed)
+    expect_err(b"N.extra", opts, .TrailingBytes)
+    assert from_slice_with_options(b"N.extra", DeOptions { strict_trailing: false })? == .None
+}
+
+test "value_accessors_dict_get_and_equality" {
+    assert Value.None.is_none()
+    assert Value.Bool(true).as_bool() == .Some(true)
+    assert Value.I64(-7i64).as_i64() == .Some(-7i64)
+    assert Value.F64(2.5f64).as_f64() == .Some(2.5f64)
+    assert Value.String("ok").as_str() == .Some("ok")
+    let bv: Value = .Bytes([1u8, 2u8])
+    assert bv.as_bytes().is_some()
+    // Bit-exact float equality distinguishes +0.0 from -0.0 and equates canonical NaN
+    assert Value.F64(0.0f64) != Value.F64(-0.0f64)
+    assert Value.F64(std.f64.NAN) == Value.F64(std.f64.NAN)
+
+    // dict_get returns last matching value
+    let d: Value = .Dict([
+        DictItem.new(.String("k"), .I64(1i64)),
+        DictItem.new(.String("other"), .Bool(false)),
+        DictItem.new(.String("k"), .I64(2i64)),
+    ])
+    let found: Option<view Value> = d.dict_get("k")
+    assert found is .Some(val) && val == .I64(2i64)
+    assert d.dict_get("missing").is_none()
+    assert d.node_count() == 7u64
+}
+
+test "proto0_crlf_lines_and_empty_containers" {
+    assert from_slice(b"(l.")? == .List([])
+    assert from_slice(b"(t.")? == .Tuple([])
+    assert from_slice(b"(d.")? == .Dict([])
+    assert from_slice(b"I01\r\n.")? == .Bool(true)
+    assert from_slice(b"I00\r\n.")? == .Bool(false)
+    assert from_slice(b"F-2.5\r\n.")? == .F64(-2.5f64)
+    assert from_slice(b"Vhello\r\n.")? == .String("hello")
+}
+
+test "decode_stream_reuse_preserves_isolation" {
+    let vm: DecodeStream = DecodeStream.default()
+    let i: u64 = 0u64
+    while i < 10u64 {
+        let val: Value = .Dict([
+            DictItem.new(.String("id"), .I64(i.to_i64())),
+            DictItem.new(.String("name"), .String("item")),
+            DictItem.new(.String("repeat"), .String("item")),
+        ])
+        let wire: Vec<u8> = to_vec_with_options(val, SerOptions { protocol: 4u8, memoize_strings: true })?
+        let got: Value = vm.decode_slice(wire.view_of())?
+        assert got == val
+        assert vm.last_protocol() == 4u8
+        i += 1u64
+    }
+    // After reset, referencing an old memo slot 0 must fail cleanly
+    let missing: Option<PickleError> = try {
+        let _ = vm.decode_slice(b"\x80\x04h\x00.")?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert missing == .Some(.InvalidMemoIndex(0u32))
+}
+
+test "memo_overwrite_and_mixed_binput_memoize" {
+    // BINPUT 0 -> "first", BINPUT 2 (gap -> mapped mode), MEMOIZE (gets id = 2 -> overwrites id 2 with "third")
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(OP_PROTO)
+    b.push_byte(4u8)
+    b.push_byte(OP_MARK)
+    b.push_byte(OP_SHORT_BINUNICODE)
+    b.push_byte(5u8)
+    b.push_str("first")
+    b.push_byte(OP_BINPUT)
+    b.push_byte(0u8)
+    b.push_byte(OP_SHORT_BINUNICODE)
+    b.push_byte(6u8)
+    b.push_str("second")
+    b.push_byte(OP_BINPUT)
+    b.push_byte(2u8)
+    b.push_byte(OP_SHORT_BINUNICODE)
+    b.push_byte(5u8)
+    b.push_str("third")
+    b.push_byte(OP_MEMOIZE) // id_map.len() == 2 -> overwrites memo id 2!
+    b.push_byte(OP_BINGET)
+    b.push_byte(0u8) // "first"
+    b.push_byte(OP_BINGET)
+    b.push_byte(2u8) // "third" (while earlier "second" stays intact on stack!)
+    b.push_byte(OP_TUPLE)
+    b.push_byte(OP_STOP)
+
+    assert from_slice(b.view_of())? == .Tuple([
+        .String("first"),
+        .String("second"),
+        .String("third"),
+        .String("first"),
+        .String("third"),
+    ])
+}

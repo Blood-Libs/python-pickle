@@ -1,0 +1,433 @@
+/// Serializer unit tests (Protocols 2, 3, 4, 5), exact `FRAME` framing tests,
+/// compact opcode checks, and `std.Tape` property-based round-trip & zero-trap fuzz tests.
+namespace python_pickle
+
+priv fn sample_rich_tree() -> Value {
+    let all_bytes: Vec<u8> = Vec.with_capacity<u8>(260u64)
+    let i: u64 = 0u64
+    while i < 260u64 {
+        all_bytes.push((i & 0xFFu64).to_u8())
+        i += 1u64
+    }
+    .Dict([
+        DictItem.new(.String("bigint_neg"), .BigInt([0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x7Fu8, 0xFFu8])),
+        DictItem.new(.String("bigint_pos"), .BigInt([0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x80u8, 0x00u8])),
+        DictItem.new(.String("blob_large"), .Bytes(move all_bytes)),
+        DictItem.new(.String("blob_small"), .Bytes([0x00u8, 0x01u8, 0x7Fu8, 0x80u8, 0xFFu8])),
+        DictItem.new(.String("bools"), .Tuple([.Bool(true), .Bool(false), .None])),
+        DictItem.new(.String("floats"), .List([
+            .F64(0.0f64),
+            .F64(-0.0f64),
+            .F64(3.141592653589793f64),
+            .F64(-12345.625f64),
+            .F64(std.f64.INFINITY),
+            .F64(std.f64.NEG_INFINITY),
+        ])),
+        DictItem.new(.String("frozen"), .FrozenSet([.String("x"), .String("y")])),
+        DictItem.new(.String("ints"), .List([
+            .I64(0i64),
+            .I64(255i64),
+            .I64(256i64),
+            .I64(65535i64),
+            .I64(65536i64),
+            .I64(-1i64),
+            .I64(-2_147_483_648i64),
+            .I64(2_147_483_647i64),
+            .I64(2_147_483_648i64),
+            .I64(-9_223_372_036_854_775_808i64),
+            .I64(9_223_372_036_854_775_807i64),
+        ])),
+        DictItem.new(.String("set"), .Set([.I64(1i64), .I64(2i64), .I64(3i64)])),
+        DictItem.new(.String("single_dict"), .Dict([DictItem.new(.String("only"), .I64(7i64))])),
+        DictItem.new(.String("single_list"), .List([.String("one")])),
+        DictItem.new(.String("tuples"), .List([
+            .Tuple([]),
+            .Tuple([.I64(1i64)]),
+            .Tuple([.I64(1i64), .I64(2i64)]),
+            .Tuple([.I64(1i64), .I64(2i64), .I64(3i64)]),
+            .Tuple([.I64(1i64), .I64(2i64), .I64(3i64), .I64(4i64)]),
+        ])),
+        DictItem.new(.String("unicode"), .String("Olá mundo — café 🚀 日本語")),
+    ])
+}
+
+test "ser_roundtrip_protocol_2" {
+    let val: Value = sample_rich_tree()
+    let wire: Vec<u8> = to_vec(val, 2u8)?
+    assert wire[0u64] == OP_PROTO && wire[1u64] == 2u8
+    let back: Value = from_slice(wire.view_of())?
+    assert back == val
+}
+
+test "ser_roundtrip_protocol_3" {
+    let val: Value = sample_rich_tree()
+    let wire: Vec<u8> = to_vec(val, 3u8)?
+    assert wire[0u64] == OP_PROTO && wire[1u64] == 3u8
+    let back: Value = from_slice(wire.view_of())?
+    assert back == val
+}
+
+test "ser_roundtrip_protocol_4_and_exact_frame_header" {
+    let val: Value = sample_rich_tree()
+    let wire: Vec<u8> = to_vec(val, 4u8)?
+    assert wire[0u64] == OP_PROTO && wire[1u64] == 4u8
+    assert wire[2u64] == OP_FRAME
+    let frame_len: u64 = std.bytes.load_u64_le(wire.view_of(), 3u64)
+    assert frame_len == wire.len() - 11u64
+    assert wire[wire.len() - 1u64] == OP_STOP
+    let back: Value = from_slice(wire.view_of())?
+    assert back == val
+}
+
+test "ser_roundtrip_protocol_5" {
+    let val: Value = sample_rich_tree()
+    let wire: Vec<u8> = to_vec(val, 5u8)?
+    assert wire[0u64] == OP_PROTO && wire[1u64] == 5u8
+    assert wire[2u64] == OP_FRAME
+    let frame_len: u64 = std.bytes.load_u64_le(wire.view_of(), 3u64)
+    assert frame_len == wire.len() - 11u64
+    let back: Value = from_slice(wire.view_of())?
+    assert back == val
+}
+
+test "ser_memoize_strings_dedup_v2_v3_v4" {
+    let rows: Vec<Value> = Vec.with_capacity<Value>(12u64)
+    let i: u64 = 0u64
+    while i < 12u64 {
+        rows.push(.Dict([
+            DictItem.new(.String("metric_namespace_identifier"), .String("inference.latency.p99")),
+            DictItem.new(.String("model_checkpoint_revision"), .I64(i.to_i64())),
+            DictItem.new(.String("region_availability_zone"), .String("us-east-1a")),
+        ]))
+        i += 1u64
+    }
+    let tree: Value = .List(move rows)
+
+    let protos: [u8; 3] = [2u8, 3u8, 4u8]
+    for p in protos {
+        let plain: Vec<u8> = to_vec(tree, p)?
+        let dedup: Vec<u8> = to_vec_with_options(tree, SerOptions { protocol: p, memoize_strings: true })?
+        assert dedup.len() < plain.len()
+        assert from_slice(plain.view_of())? == tree
+        assert from_slice(dedup.view_of())? == tree
+    }
+}
+
+test "ser_compact_opcode_selection" {
+    // BININT1 for 0 and 255
+    let w0: Vec<u8> = to_vec(.I64(0i64), 3u8)?
+    assert w0.view_of() == [OP_PROTO, 3u8, OP_BININT1, 0u8, OP_STOP]
+    let w255: Vec<u8> = to_vec(.I64(255i64), 3u8)?
+    assert w255.view_of() == [OP_PROTO, 3u8, OP_BININT1, 255u8, OP_STOP]
+    // BININT2 for 256 and 65535
+    let w256: Vec<u8> = to_vec(.I64(256i64), 3u8)?
+    assert w256.view_of() == [OP_PROTO, 3u8, OP_BININT2, 0u8, 1u8, OP_STOP]
+    // BININT for -1
+    let wm1: Vec<u8> = to_vec(.I64(-1i64), 3u8)?
+    assert wm1.view_of() == [OP_PROTO, 3u8, OP_BININT, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, OP_STOP]
+    // LONG1 minimal width (5 bytes for +2^31)
+    let wbig: Vec<u8> = to_vec(.I64(2_147_483_648i64), 3u8)?
+    assert wbig.view_of() == [OP_PROTO, 3u8, OP_LONG1, 5u8, 0u8, 0u8, 0u8, 0x80u8, 0u8, OP_STOP]
+    // SHORT_BINUNICODE on Protocol 4 vs BINUNICODE on Protocol 3
+    let ws4: Vec<u8> = to_vec(.String("hi"), 4u8)?
+    assert ws4[11u64] == OP_SHORT_BINUNICODE
+    let ws3: Vec<u8> = to_vec(.String("hi"), 3u8)?
+    assert ws3[2u64] == OP_BINUNICODE
+}
+
+test "ser_large_batch_list_and_dict_over_1000" {
+    let items: Vec<Value> = Vec.with_capacity<Value>(1050u64)
+    let entries: Vec<DictItem> = Vec.with_capacity<DictItem>(1020u64)
+    let i: u64 = 0u64
+    while i < 1050u64 {
+        items.push(.I64(i.to_i64()))
+        if i < 1020u64 {
+            entries.push(DictItem.new(.I64(i.to_i64()), .I64((i * 3u64).to_i64())))
+        }
+        i += 1u64
+    }
+    let val: Value = .Tuple([.List(move items), .Dict(move entries)])
+    let w4: Vec<u8> = to_vec(val, 4u8)?
+    assert from_slice(w4.view_of())? == val
+}
+
+test "ser_to_bytes_appends_to_existing_buffer" {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf.push_bytes(b"HDR:")
+    let start: u64 = buf.len()
+    let val: Value = .Tuple([.String("framed"), .I64(42i64)])
+    to_bytes(mut buf, val, 4u8)?
+    assert buf.view_range(0u64, 4u64) == b"HDR:"
+    let payload: [u8] = buf.view_range(start, buf.len())
+    let flen: u64 = std.bytes.load_u64_le(payload, 3u64)
+    assert flen == payload.len() - 11u64
+    assert from_slice(payload)? == val
+}
+
+test "ser_rejects_unsupported_protocols" {
+    let bad: [u8; 4] = [0u8, 1u8, 6u8, 255u8]
+    for p in bad {
+        let got: Option<PickleError> = try {
+            let _ = to_vec(.None, p)?
+            .None
+        } catch {
+            e => .Some(e),
+        }
+        assert got == .Some(.UnsupportedProtocol(p))
+    }
+}
+
+test "ser_bigint_long4_over_256_bytes" {
+    // 300-byte positive BigInt (triggers LONG4)
+    let pos_big: Vec<u8> = Vec.with_capacity<u8>(300u64)
+    let i: u64 = 0u64
+    while i < 299u64 {
+        pos_big.push(((i * 37u64 + 13u64) & 0xFFu64).to_u8())
+        i += 1u64
+    }
+    pos_big.push(0x42u8) // positive sign bit 0, non-zero MSB
+
+    // 300-byte negative BigInt
+    let neg_big: Vec<u8> = Vec.with_capacity<u8>(300u64)
+    let j: u64 = 0u64
+    while j < 299u64 {
+        neg_big.push(((j * 53u64 + 7u64) & 0xFFu64).to_u8())
+        j += 1u64
+    }
+    neg_big.push(0x81u8) // negative sign bit 1, not 0xFF
+
+    let val: Value = .Tuple([.BigInt(move pos_big), .BigInt(move neg_big)])
+    let w: Vec<u8> = to_vec(val, 4u8)?
+    assert from_slice(w.view_of())? == val
+}
+
+// ---------------------------------------------------------------------------
+// Property-based & fuzz tests using `std.Tape`
+// ---------------------------------------------------------------------------
+
+priv fn gen_ascii_str(mut t: std.Tape, max_len: u64) -> str {
+    let n: u64 = t.pick(max_len + 1u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        b.push_byte((32u64 + t.pick(95u64)).to_u8())
+        i += 1u64
+    }
+    b.into_str_lossy()
+}
+
+priv fn gen_value(mut t: std.Tape, depth: u32) -> Value {
+    let limit: u64 = if depth >= 3u32 { 7u64 } else { 12u64 }
+    let kind: u64 = t.pick(limit)
+    match kind {
+        0u64 => .None,
+        1u64 => .Bool(t.pick(2u64) == 1u64),
+        2u64 => {
+            let bucket: u64 = t.pick(5u64)
+            let v: i64 = match bucket {
+                0u64 => t.pick(256u64).to_i64(),
+                1u64 => (256u64 + t.pick(65280u64)).to_i64(),
+                2u64 => -(t.pick(1_000_000u64).to_i64()),
+                3u64 => (t.pick(0xFFFF_FFFFu64) << 16u64).to_i64(),
+                _ => -((t.pick(0xFFFF_FFFFu64) << 16u64).to_i64()) - 1i64,
+            }
+            .I64(v)
+        },
+        3u64 => {
+            // Canonical 9..13-byte BigInt exceeding i64
+            let n: u64 = 9u64 + t.pick(5u64)
+            let bs: Vec<u8> = Vec.with_capacity<u8>(n)
+            let i: u64 = 0u64
+            while i + 1u64 < n {
+                bs.push(t.pick(256u64).to_u8())
+                i += 1u64
+            }
+            let hi: u8 = if t.pick(2u64) == 0u64 {
+                (1u64 + t.pick(127u64)).to_u8() // positive 0x01..0x7F
+            } else {
+                (0x80u64 + t.pick(127u64)).to_u8() // negative 0x80..0xFE
+            }
+            bs.push(hi)
+            .BigInt(move bs)
+        },
+        4u64 => {
+            let num: i64 = t.pick(2049u64).to_i64() - 1024i64
+            .F64(num.to_f64() / 16.0f64)
+        },
+        5u64 => {
+            let n: u64 = t.pick(20u64)
+            let bs: Vec<u8> = Vec.with_capacity<u8>(n)
+            let i: u64 = 0u64
+            while i < n {
+                bs.push(t.pick(256u64).to_u8())
+                i += 1u64
+            }
+            .Bytes(move bs)
+        },
+        6u64 => .String(gen_ascii_str(mut t, 28u64)),
+        7u64 => {
+            let n: u64 = t.pick(5u64)
+            let xs: Vec<Value> = Vec.with_capacity<Value>(n)
+            let i: u64 = 0u64
+            while i < n {
+                xs.push(gen_value(mut t, depth + 1u32))
+                i += 1u64
+            }
+            .List(move xs)
+        },
+        8u64 => {
+            let n: u64 = t.pick(5u64)
+            let xs: Vec<Value> = Vec.with_capacity<Value>(n)
+            let i: u64 = 0u64
+            while i < n {
+                xs.push(gen_value(mut t, depth + 1u32))
+                i += 1u64
+            }
+            .Tuple(move xs)
+        },
+        9u64 => {
+            let n: u64 = t.pick(4u64)
+            let xs: Vec<Value> = Vec.with_capacity<Value>(n)
+            let i: u64 = 0u64
+            while i < n {
+                xs.push(.I64(t.pick(1000u64).to_i64()))
+                i += 1u64
+            }
+            .Set(move xs)
+        },
+        10u64 => {
+            let n: u64 = t.pick(4u64)
+            let xs: Vec<Value> = Vec.with_capacity<Value>(n)
+            let i: u64 = 0u64
+            while i < n {
+                xs.push(.String(gen_ascii_str(mut t, 10u64)))
+                i += 1u64
+            }
+            .FrozenSet(move xs)
+        },
+        _ => {
+            let n: u64 = t.pick(5u64)
+            let entries: Vec<DictItem> = Vec.with_capacity<DictItem>(n)
+            let i: u64 = 0u64
+            while i < n {
+                let k: Value = .String(gen_ascii_str(mut t, 12u64))
+                let v: Value = gen_value(mut t, depth + 1u32)
+                entries.push(DictItem.new(move k, move v))
+                i += 1u64
+            }
+            .Dict(move entries)
+        },
+    }
+}
+
+test "prop_roundtrip_v2_v3_v4" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let val: Value = gen_value(mut t, 0u32)
+    let protos: [u8; 3] = [2u8, 3u8, 4u8]
+    for p in protos {
+        let w: Vec<u8> = to_vec(val, p)?
+        let back: Value = from_slice(w.view_of())?
+        assert back == val
+    }
+    let w_dedup: Vec<u8> = to_vec_with_options(val, SerOptions { protocol: 4u8, memoize_strings: true })?
+    let back_dedup: Value = from_slice(w_dedup.view_of())?
+    assert back_dedup == val
+}
+
+test "prop_fuzz_arbitrary_bytes_no_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let n: u64 = t.pick(96u64)
+    let buf: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n {
+        buf.push(t.pick(256u64).to_u8())
+        i += 1u64
+    }
+    let opts: DeOptions = DeOptions {
+        max_stack: 128u64,
+        max_memo: 128u64,
+        max_items: 2048u64,
+        max_bytes: 8192u64,
+        max_depth: 32u32,
+        strict_trailing: t.pick(2u64) == 1u64,
+        decode_strings: t.pick(2u64) == 1u64,
+        allow_safe_builtins: t.pick(2u64) == 1u64,
+    }
+    let res: Result<Value, PickleError> = try {
+        .Ok(from_slice_with_options(buf.view_of(), opts)?)
+    } catch {
+        e => .Err(e),
+    }
+    assert res.is_ok() || res.is_err()
+}
+
+test "prop_fuzz_mutated_valid_pickles_no_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let val: Value = gen_value(mut t, 0u32)
+    let proto: u8 = (2u64 + t.pick(3u64)).to_u8()
+    let wire: Vec<u8> = to_vec_with_options(val, SerOptions { protocol: proto, memoize_strings: true })?
+    let n: u64 = wire.len()
+    if n > 0u64 {
+        let mutations: u64 = 1u64 + t.pick(4u64)
+        let m: u64 = 0u64
+        while m < mutations {
+            let idx: u64 = t.pick(n)
+            wire[idx] = t.pick(256u64).to_u8()
+            m += 1u64
+        }
+        if t.pick(3u64) == 0u64 {
+            wire.truncate(t.pick(n))
+        }
+    }
+    let opts: DeOptions = DeOptions {
+        max_stack: 128u64,
+        max_memo: 128u64,
+        max_items: 4096u64,
+        max_bytes: 16384u64,
+        max_depth: 32u32,
+    }
+    let res: Result<Value, PickleError> = try {
+        .Ok(from_slice_with_options(wire.view_of(), opts)?)
+    } catch {
+        e => .Err(e),
+    }
+    assert res.is_ok() || res.is_err()
+}
+
+test "ser_empty_containers_all_protocols" {
+    let empties: Value = .Tuple([
+        .List([]),
+        .Tuple([]),
+        .Dict([]),
+        .Set([]),
+        .FrozenSet([]),
+        .Bytes([]),
+        .String(""),
+    ])
+    let protos: [u8; 4] = [2u8, 3u8, 4u8, 5u8]
+    for p in protos {
+        let w: Vec<u8> = to_vec(empties, p)?
+        assert from_slice(w.view_of())? == empties
+    }
+}
+
+test "prop_bigint_twos_complement_canonical" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let n: u64 = t.pick(20u64)
+    let wire: std.bytes.Bytes = std.bytes.Bytes.new()
+    wire.push_byte(OP_PROTO)
+    wire.push_byte(4u8)
+    wire.push_byte(OP_LONG1)
+    wire.push_byte(n.to_u8())
+    let i: u64 = 0u64
+    while i < n {
+        wire.push_byte(t.pick(256u64).to_u8())
+        i += 1u64
+    }
+    wire.push_byte(OP_STOP)
+
+    let v1: Value = from_slice(wire.view_of())?
+    let re_encoded: Vec<u8> = to_vec(v1, 4u8)?
+    let v2: Value = from_slice(re_encoded.view_of())?
+    assert v1 == v2
+}

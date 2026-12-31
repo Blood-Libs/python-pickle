@@ -1,0 +1,11 @@
+/// Pure Blood safe stack-based virtual machine and serializer for Python Pickle
+/// Protocols v0, v1, v2, v3, v4, and v5 — inspired by `birkenfeld/serde-pickle` 1.2.0.
+/// Zero arbitrary code execution (anti-RCE), configurable anti-pickle-bomb DoS limits,
+/// zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "python_pickle"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}
