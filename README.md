@@ -1,5 +1,9 @@
 # `python_pickle` (`Blood-Libs/python-pickle`)
 
+<!-- blood-libs:install:start -->
+> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/python-pickle@v0.1.0 --name python_pickle` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
+<!-- blood-libs:install:end -->
+
 Pure Blood (`v0.0.26`) safe stack-based virtual machine and serializer for **Python Pickle Protocols v0, v1, v2, v3, v4, and v5** — inspired by [`birkenfeld/serde-pickle`](https://github.com/birkenfeld/serde-pickle) `1.2.0`.
 
 - **Zero arbitrary code execution (anti-RCE):** rejects arbitrary `GLOBAL`/`STACK_GLOBAL`/`REDUCE` and unconditionally blocks `BUILD`, `NEWOBJ`, `NEWOBJ_EX`, `INST`, and `OBJ` with `PickleError.UnsupportedGlobal`.
@@ -67,6 +71,27 @@ blood lint
 blood test --engine vm
 blood test --engine native
 ```
+
+<!-- blood-libs:benchmarks:start -->
+## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
+
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `serde-pickle` 1.2.0 using identical fixtures, identical FNV-1a 64-bit output checksums (`4117007741667749668`), ABBA interleaving, and `5×` liveness gates. Full harness and all 159 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+
+**Workload:** 152-python-pickle Benchmark Workload (Python Pickle Protocols v2, v3, v4 Decode + Value Tree Fold)
+
+| Metric | Blood `v0.0.26` (`0 unsafe`) | Rust `1.101` (`lto=fat`) | Comparison |
+|---|---:|---:|---|
+| **Native x86_64 speed** (median, 15 ABBA) | 0.768 ms/call | 1.585 ms/call | **Blood 2.06× faster** |
+| **Native Peak RSS** (`/usr/bin/time -v`) | 1904 KiB | 2496 KiB | -24% |
+| **Native ELF binary** (stripped release) | 244.2 KiB | 488.1 KiB | -50% |
+| **Release build time** (cold) | 2.3s | 7.2s | 3.1× faster Blood build |
+| **WASM32 speed** (Node V8, 0 host imports) | 1.356 ms/call | 2.067 ms/call | **Blood 1.53× faster** |
+| **WASM32 `speed` size** (raw / `gzip -9 -n`) | 137.8 KiB / **49.3 KiB** | 224.8 KiB / 87.8 KiB | -44% gzip |
+| **WASM32 `size + wasm-opt -Oz`** (raw / gz) | 99.2 KiB / **46.2 KiB** | 171.3 KiB / 75.9 KiB | -39% gzip |
+| **Native LLVM test suite** (`--engine native`) | `ok listed=0 picked=39 executed=39 passed=39 failed=0 skipped=0 refused=0` (0.82s) | — | 0 failed, 0 refused |
+
+> **Honest note:** **Blood is 2.06× faster natively** (`0.768 ms` vs `1.585 ms`) and **Blood is 1.53× faster in WASM32** (-39% `Oz` gz), with `0 unsafe`, `caps: []`, -50% native ELF, and -24% Peak RSS.
+<!-- blood-libs:benchmarks:end -->
 
 ## License
 
