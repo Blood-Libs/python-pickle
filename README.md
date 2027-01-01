@@ -1,8 +1,18 @@
 # `python_pickle` (`Blood-Libs/python-pickle`)
 
-<!-- blood-libs:install:start -->
-> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/python-pickle@v0.1.0 --name python_pickle` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
-<!-- blood-libs:install:end -->
+<!-- blood-libs:header:start -->
+<p align="left"><a href="https://github.com/Blood-Libs/python-pickle/actions/workflows/ci.yml"><img src="https://github.com/Blood-Libs/python-pickle/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg" alt="Blood v0.0.26"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg" alt="caps: []"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg" alt="0 unsafe"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg" alt="wasm32 0 imports"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-mit.svg" alt="MIT"></p>
+
+> **Install (`Blood v0.0.26`):** `blood pkg add github:Blood-Libs/python-pickle@v0.1.0 --name python_pickle`
+> **Docs & Benchmarks:** [blood-libs.github.io/python-pickle/](https://blood-libs.github.io/python-pickle/) · **Catalog:** [Blood-Libs Catalog](https://github.com/Blood-Libs/.github/blob/main/CATALOG.md) · **All 340 benchmarks:** [Blood-Libs/benchmarks](https://github.com/Blood-Libs/benchmarks) · **Category:** Data, Formats & Docs
+
+| Target | Blood `v0.0.26` | Rust `1.101` | Delta |
+|---|---:|---:|---|
+| Native x86_64 | 0.768 ms | 1.585 ms | **Blood 2.06× faster** |
+| WASM32 `Oz` gz | 46.2 KiB | 75.9 KiB | -39% |
+| Native ELF / RSS | 244.2 KiB / 1904 KiB | 488.1 KiB / 2496 KiB | -50% ELF |
+| LLVM Tests | 39/39 passed (0.82s) | N/A | `0 failed` |
+<!-- blood-libs:header:end -->
 
 Pure Blood (`v0.0.26`) safe stack-based virtual machine and serializer for **Python Pickle Protocols v0, v1, v2, v3, v4, and v5** — inspired by [`birkenfeld/serde-pickle`](https://github.com/birkenfeld/serde-pickle) `1.2.0`.
 
