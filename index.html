@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>python-pickle | Blood-Libs Pure Blood Library</title>
+  <meta name="description" content="python-pickle (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) safe stack-machine Python Pickle v0-v5 decoder &amp; v2-v5 serializer with zero-copy mo">
+  <link rel="canonical" href="https://blood-libs.github.io/python-pickle/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood-Libs">
+  <meta property="og:title" content="python-pickle | Blood-Libs Pure Blood Library">
+  <meta property="og:description" content="python-pickle (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) safe stack-machine Python Pickle v0-v5 decoder &amp; v2-v5 serializer with zero-copy mo">
+  <meta property="og:url" content="https://blood-libs.github.io/python-pickle/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="python-pickle | Blood-Libs Pure Blood Library">
+  <meta name="twitter:description" content="python-pickle (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) safe stack-machine Python Pickle v0-v5 decoder &amp; v2-v5 serializer with zero-copy mo">
+  <script>(function(){try{var t=localStorage.getItem("blood-libs-theme");if(!t){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "python-pickle", "description": "Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) safe stack-machine Python Pickle v0-v5 decoder & v2-v5 serializer with zero-copy move materialization, anti-RCE & anti-pickle-bomb DoS guards", "version": "v0.1.0", "programmingLanguage": "Blood", "codeRepository": "https://github.com/Blood-Libs/python-pickle", "url": "https://blood-libs.github.io/python-pickle/", "license": "https://opensource.org/licenses/MIT", "keywords": ["blood", "blood-lang", "ml", "pickle", "python", "pytorch", "serialization", "wasm32", "zero-unsafe"], "dateModified": "2026-12-31"}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div id="live-status" class="sr-only" aria-live="polite"></div>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#161513"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 1 1 7.5 17.5 Z" fill="#9E1B24"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 0 1 16 26.3 Z" fill="#C9333E"/><path d="M16 11 L20 17.2 A4.2 4.2 0 0 1 16 21.8 Z" fill="#F7F6F3" fill-opacity="0.22"/></svg><span>Blood-Libs</span></a>
+        <span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-current">python-pickle</span>
+      </div>
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#install">Install</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Docs</a><a href="#api">API</a><a href="#changelog">Changelog</a><a href="https://github.com/Blood-Libs/python-pickle" rel="noopener">GitHub</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+          <span class="theme-label">Dark</span>
+        </button>
+        <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          Menu
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    
+    <section class="masthead">
+      <div class="container">
+        <h1>python-pickle</h1>
+        <p class="masthead-sub">Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) safe stack-machine Python Pickle v0-v5 decoder &amp; v2-v5 serializer with zero-copy move materialization, anti-RCE &amp; anti-pickle-bomb DoS guards</p>
+        <div class="meta-line"><span>Version <strong class="mono">v0.1.0</strong></span><span>License <strong>MIT</strong></span><span>Purity <strong class="mono">caps: []</strong>, 0 unsafe</span><span>Target <strong class="mono">wasm32-unknown-unknown</strong></span><span>Tests <strong class="tnum">39/39 native passed</strong> (0.82s)</span><span>Upstream <strong>serde-pickle 1.2.0</strong></span></div>
+        <div class="cta-row">
+          <a class="btn-primary" href="https://github.com/Blood-Libs/python-pickle" rel="noopener">View source on GitHub</a>
+          <a class="btn-quiet" href="https://github.com/Blood-Libs/python-pickle/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+          <a class="btn-quiet" href="../benchmarks/">All benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <p class="section-lead">Requires Blood <span class="mono">v0.0.26</span>. Core library declares <span class="mono">caps: []</span> and uses zero <span class="mono">unsafe</span> blocks.</p>
+        <div class="install-grid">
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">CLI (blood pkg add)</span>
+              <button type="button" class="copy-btn" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/python-pickle@v0.1.0 --name python_pickle</code></pre>
+          </div>
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">package.blood</span>
+              <button type="button" class="copy-btn" data-copy="pkg-blood-snip" aria-label="Copy package.blood snippet">Copy</button>
+            </div>
+            <pre><code id="pkg-blood-snip"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [<span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;python_pickle&quot;</span>, caps: [] }]
+    caps: []
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      
+        <section class="section" id="benchmarks">
+          <h2>Benchmarks vs Rust 1.101</h2>
+          <p class="section-lead">Measured on AMD Ryzen 9 9950X3D (Ubuntu 24.04, Blood v0.0.26, rustc 1.101.0) with deterministic fixtures and exact FNV-1a parity checksums. Full suite in <a href="../benchmarks/">Blood-Libs Benchmarks</a>.</p>
+          <div class="bench-grid">
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native x86_64 latency</span>
+                <span class="bench-verdict is-blood">Blood 2.06x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:48.5%"></div></div><span class="bar-val">0.768 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">1.585 ms</span></div>
+              <p class="bench-note">42 iters per sample, 15 ABBA rounds, lower is faster.</p>
+            </div>
+            
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">WASM32 freestanding (Node v22 V8)</span>
+                <span class="bench-verdict is-blood">Blood 1.53x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:65.6%"></div></div><span class="bar-val">1.356 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">2.067 ms</span></div>
+              <p class="bench-note">21 iters per sample, 0 host imports, lower is faster.</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native ELF binary size</span>
+                <span class="bench-verdict is-blood">-50% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:50.0%"></div></div><span class="bar-val">244.2 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">488.1 KiB</span></div>
+              <p class="bench-note">WASM Oz gzip: <strong>46.2 KiB</strong> vs Rust 75.9 KiB (-39%)</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native peak RSS</span>
+                <span class="bench-verdict is-blood">-24% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:76.3%"></div></div><span class="bar-val">1904 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">2496 KiB</span></div>
+              <p class="bench-note">Measured with default overflow traps enabled in Blood.</p>
+            </div>
+          </div>
+          
+          <div class="verify-box">
+            <div><span class="verify-label">Fixture size</span><span class="verify-val">195056 bytes</span></div>
+            <div><span class="verify-label">FNV-1a parity checksum</span><span class="verify-val">4117007741667749668</span></div>
+            <div><span class="verify-label">5x liveness scaling</span><span class="verify-val">Blood 5.11x / Rust 5.07x</span></div>
+            <div style="grid-column: 1 / -1;"><span class="verify-label">Fixture SHA-256</span><span class="verify-val">d6b73e41bec962f3281ab1d9e424be4abe3516f71adc2dfb473fa242736d2bdc</span></div>
+          </div>
+          <div class="caveat-box"><strong>Methodology note</strong><p><strong>Blood is 2.06× faster natively</strong> (<code>0.768 ms</code> vs <code>1.585 ms</code>) and <strong>Blood is 1.53× faster in WASM32</strong> (-39% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -50% native ELF, and -24% Peak RSS.</p></div>
+        </section>
+
+      <section class="section" id="documentation">
+        <h2>Documentation</h2>
+        <div class="prose"><p>Pure Blood (<code>v0.0.26</code>) safe stack-based virtual machine and serializer for <strong>Python Pickle Protocols v0, v1, v2, v3, v4, and v5</strong> — inspired by <a href="https://github.com/birkenfeld/serde-pickle" rel="noopener"><code>birkenfeld/serde-pickle</code></a> <code>1.2.0</code>.</p>
+<ul><li><strong>Zero arbitrary code execution (anti-RCE):</strong> rejects arbitrary <code>GLOBAL</code>/<code>STACK_GLOBAL</code>/<code>REDUCE</code> and unconditionally blocks <code>BUILD</code>, <code>NEWOBJ</code>, <code>NEWOBJ_EX</code>, <code>INST</code>, and <code>OBJ</code> with <code>PickleError.UnsupportedGlobal</code>.</li><li><strong>Anti-pickle-bomb DoS defenses:</strong> configurable <code>max_stack</code>, <code>max_memo</code>, <code>max_items</code>, <code>max_bytes</code>, <code>max_depth</code>, and cycle detection stop exponential <code>MEMOIZE</code> DAG bombs, self-referential structures, and sparse <code>LONG_BINPUT</code> memory amplification.</li><li><strong>Zero capabilities (<code>caps: []</code>), <code>0 unsafe</code>, <code>0 extern service</code>, zero external dependencies (<code>std</code> only).</strong></li><li><strong>Universal targets:</strong> Native LLVM (<code>x86_64</code>), BIR VM, and freestanding <code>wasm32-unknown-unknown</code> (<code>0</code> host imports).</li></ul>
+<h2 id="doc-modules">Modules<a class="heading-anchor" href="#doc-modules" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Module</th><th>Scope</th></tr></thead><tbody><tr><td><code>consts.blood</code></td><td>Complete Python Pickle v0–v5 opcode constants (<code>OP_PROTO</code>, <code>OP_FRAME</code>, <code>OP_MEMOIZE</code>, <code>OP_LONG1</code>/<code>OP_LONG4</code>, <code>OP_BYTEARRAY8</code>, etc.)</td></tr><tr><td><code>value.blood</code></td><td><code>Value</code> (<code>None</code>, <code>Bool</code>, <code>I64</code>, <code>BigInt</code>, <code>F64</code>, <code>Bytes</code>, <code>String</code>, <code>List</code>, <code>Tuple</code>, <code>Set</code>, <code>FrozenSet</code>, <code>Dict</code>), <code>DictItem</code>, zero-alloc <code>@derive(Copy, Eq, Show)</code> <code>PickleError</code>, <code>DeOptions</code>, <code>SerOptions</code>, structural <code>Eq</code>, and ergonomic accessors</td></tr><tr><td><code>de.blood</code></td><td>Stack-based Pickle VM (<code>from_slice</code>, <code>from_slice_with_options</code>, reusable <code>DecodeStream</code> with <code>decode_slice</code>, <code>decode_next</code>, <code>reset_memo</code>, <code>last_protocol</code>) over direct <code>[u8]</code> slices, flat stack + <code>marks: Vec&lt;u64&gt;</code>, contiguous O(1) memo table with sparse <code>Map</code> fallback, and zero-copy move materialization</td></tr><tr><td><code>ser.blood</code></td><td>Binary serializer (<code>to_vec</code>, <code>to_vec_with_options</code>, <code>to_bytes</code>, <code>to_bytes_with_options</code>) for Protocols 2, 3, 4, and 5 with compact integer/string/tuple opcode selection, exact Protocol 4/5 <code>FRAME</code> length backpatching, and optional string memoization</td></tr></tbody></table></div>
+<h2 id="doc-feature-parity-vs-serde-pickle-120">Feature Parity vs. <code>serde-pickle 1.2.0</code><a class="heading-anchor" href="#doc-feature-parity-vs-serde-pickle-120" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Capability</th><th><code>serde-pickle 1.2.0</code> (Rust)</th><th><code>python_pickle v0.1.0</code> (Blood)</th></tr></thead><tbody><tr><td>Decode Protocols v0, v1, v2, v3, v4, v5</td><td>Full</td><td>Full (<code>from_slice</code>, <code>DecodeStream</code>)</td></tr><tr><td>Encode Protocols v2, v3, v4 (with <code>FRAME</code>), v5</td><td>v2 and v3 only</td><td>v2, v3, v4 (exact <code>FRAME</code>), and v5</td></tr><tr><td>Arbitrary-precision integers (<code>LONG</code>, <code>LONG1</code>, <code>LONG4</code>)</td><td><code>Value::I64</code> / <code>Value::Int(BigInt)</code></td><td><code>Value.I64</code> / <code>Value.BigInt(Vec&lt;u8&gt;)</code> (identical minimal 2&#x27;s-comp LE)</td></tr><tr><td><code>MEMOIZE</code> / <code>BINPUT</code> / <code>LONG_BINPUT</code> / <code>PUT</code> + <code>GET*</code></td><td><code>BTreeMap&lt;u32, ...&gt;</code></td><td>Contiguous O(1) <code>Vec</code> + automatic sparse <code>Map</code> fallback</td></tr><tr><td>Anti-RCE guard &amp; strict data-only mode</td><td>Allowlist + silent stand-ins</td><td>Strict allowlist (optional <code>strict_no_globals()</code>), rejects <code>BUILD</code>/<code>NEWOBJ*</code>/<code>INST</code>/<code>OBJ</code></td></tr><tr><td>Anti-pickle-bomb DoS bounds (<code>max_items</code>/<code>max_bytes</code>/<code>max_stack</code>/<code>max_memo</code>/<code>max_depth</code>)</td><td>None</td><td>Built-in (<code>DeOptions</code>)</td></tr><tr><td>Optional string deduplication on encode</td><td>No</td><td>Built-in (<code>SerOptions.memoize_strings</code>)</td></tr><tr><td>Freestanding <code>wasm32-unknown-unknown</code> (<code>0</code> host imports)</td><td>Yes</td><td>Yes (<code>caps: []</code>, <code>0 unsafe</code>)</td></tr></tbody></table></div>
+<h2 id="doc-quick-usage">Quick Usage<a class="heading-anchor" href="#doc-quick-usage" aria-label="Link to section">#</a></h2>
+<h3 id="doc-decode-any-protocol-v0v5-safely">Decode Any Protocol (v0–v5) Safely<a class="heading-anchor" href="#doc-decode-any-protocol-v0v5-safely" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-1" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-1"><span class="tok-kw">let</span> wire: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; = python_pickle.to_vec(
+    .Dict([
+        python_pickle.DictItem.new(.<span class="tok-type">String</span>(<span class="tok-str">&quot;epoch&quot;</span>), .I64(<span class="tok-num">12i64</span>)),
+        python_pickle.DictItem.new(.<span class="tok-type">String</span>(<span class="tok-str">&quot;loss&quot;</span>), .F64(<span class="tok-num">0.125f64</span>)),
+        python_pickle.DictItem.new(.<span class="tok-type">String</span>(<span class="tok-str">&quot;ok&quot;</span>), .Bool(<span class="tok-kw">true</span>)),
+    ]),
+    <span class="tok-num">4u8</span>,
+)?
+<span class="tok-kw">let</span> val: python_pickle.Value = python_pickle.from_slice(wire.view_of())?</code></pre></div>
+<h3 id="doc-reusable-decodestream-custom-anti-dos-limits">Reusable <code>DecodeStream</code> &amp; Custom Anti-DoS Limits<a class="heading-anchor" href="#doc-reusable-decodestream-custom-anti-dos-limits" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-2" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-2"><span class="tok-kw">let</span> opts: python_pickle.DeOptions = python_pickle.DeOptions {
+    max_stack: <span class="tok-num">512u64</span>,
+    max_memo: <span class="tok-num">4096u64</span>,
+    max_items: <span class="tok-num">50_000u64</span>,
+    max_bytes: <span class="tok-num">4_194_304u64</span>,
+    allow_safe_builtins: <span class="tok-kw">false</span>,
+}
+<span class="tok-kw">let</span> vm: python_pickle.DecodeStream = python_pickle.DecodeStream.new(opts)
+<span class="tok-kw">let</span> v: python_pickle.Value = vm.decode_slice(payload)?</code></pre></div>
+<h2 id="doc-verification">Verification<a class="heading-anchor" href="#doc-verification" aria-label="Link to section">#</a></h2>
+<div class="copy-block"><div class="copy-head"><span class="mono">sh</span><button type="button" class="copy-btn" data-copy="doc-code-3" aria-label="Copy sh snippet">Copy</button></div><pre><code id="doc-code-3"><span class="tok-kw">blood</span> <span class="tok-kw">check</span>
+<span class="tok-kw">blood</span> <span class="tok-kw">lint</span>
+<span class="tok-kw">blood</span> <span class="tok-kw">test</span> --engine vm
+<span class="tok-kw">blood</span> <span class="tok-kw">test</span> --engine native</code></pre></div>
+<h2 id="doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101">Benchmarks (Blood <code>v0.0.26</code> / pkg <code>v0.1.0</code> vs Rust <code>1.101</code>)<a class="heading-anchor" href="#doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101" aria-label="Link to section">#</a></h2>
+<p>Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/<code>wasm-ld</code> 18.1.3, <code>rustc 1.101.0</code>, Node.js v22.24.0 V8, <code>wasm-opt</code> 108, <code>gzip -9 -n</code>) against <code>serde-pickle</code> 1.2.0 using identical fixtures, identical FNV-1a 64-bit output checksums (<code>4117007741667749668</code>), ABBA interleaving, and <code>5×</code> liveness gates. Full harness and all 159 libraries: <a href="../benchmarks/"><code>Blood-Libs/benchmarks</code></a>.</p>
+<p><strong>Workload:</strong> 152-python-pickle Benchmark Workload (Python Pickle Protocols v2, v3, v4 Decode + Value Tree Fold)</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th class="num">Blood <code>v0.0.26</code> (<code>0 unsafe</code>)</th><th class="num">Rust <code>1.101</code> (<code>lto=fat</code>)</th><th>Comparison</th></tr></thead><tbody><tr><td><strong>Native x86_64 speed</strong> (median, 15 ABBA)</td><td class="num">0.768 ms/call</td><td class="num">1.585 ms/call</td><td><strong>Blood 2.06× faster</strong></td></tr><tr><td><strong>Native Peak RSS</strong> (<code>/usr/bin/time -v</code>)</td><td class="num">1904 KiB</td><td class="num">2496 KiB</td><td>-24%</td></tr><tr><td><strong>Native ELF binary</strong> (stripped release)</td><td class="num">244.2 KiB</td><td class="num">488.1 KiB</td><td>-50%</td></tr><tr><td><strong>Release build time</strong> (cold)</td><td class="num">2.3s</td><td class="num">7.2s</td><td>3.1× faster Blood build</td></tr><tr><td><strong>WASM32 speed</strong> (Node V8, 0 host imports)</td><td class="num">1.356 ms/call</td><td class="num">2.067 ms/call</td><td><strong>Blood 1.53× faster</strong></td></tr><tr><td><strong>WASM32 <code>speed</code> size</strong> (raw / <code>gzip -9 -n</code>)</td><td class="num">137.8 KiB / <strong>49.3 KiB</strong></td><td class="num">224.8 KiB / 87.8 KiB</td><td>-44% gzip</td></tr><tr><td><strong>WASM32 <code>size + wasm-opt -Oz</code></strong> (raw / gz)</td><td class="num">99.2 KiB / <strong>46.2 KiB</strong></td><td class="num">171.3 KiB / 75.9 KiB</td><td>-39% gzip</td></tr><tr><td><strong>Native LLVM test suite</strong> (<code>--engine native</code>)</td><td class="num"><code>ok listed=0 picked=39 executed=39 passed=39 failed=0 skipped=0 refused=0</code> (0.82s)</td><td class="num">—</td><td>0 failed, 0 refused</td></tr></tbody></table></div>
+<blockquote><p><strong>Honest note:</strong> <strong>Blood is 2.06× faster natively</strong> (<code>0.768 ms</code> vs <code>1.585 ms</code>) and <strong>Blood is 1.53× faster in WASM32</strong> (-39% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -50% native ELF, and -24% Peak RSS.</p></blockquote>
+<h2 id="doc-license">License<a class="heading-anchor" href="#doc-license" aria-label="Link to section">#</a></h2>
+<p>MIT — see <a href="https://github.com/Blood-Libs/python-pickle/blob/main/LICENSE" rel="noopener">LICENSE</a> and <a href="https://github.com/Blood-Libs/python-pickle/blob/main/NOTICE.md" rel="noopener">NOTICE.md</a>.</p></div>
+      </section>
+
+      
+    <section class="section" id="api">
+      <h2>API &amp; Modules</h2>
+      <p class="section-lead">7 Blood files, 3,663 LOC, 6 public functions, and 69 public types/constants extracted directly from <span class="mono">main</span>.</p>
+      
+      <div class="toolbar">
+        <div class="field field-search">
+          <label for="mod-search">Filter modules and symbols</label>
+          <input id="mod-search" class="input" type="search" placeholder="Search file path, pub fn, struct, enum..." autocomplete="off">
+        </div>
+      </div>
+      <div class="results-bar">
+        <span id="mod-count">Showing 6 of 6 files</span>
+      </div>
+      <div class="module-list" id="mod-list">
+        <details class="module-row" data-search="consts.blood  pub const protocol_min pub const protocol_max pub const op_mark pub const op_stop pub const op_pop pub const op_pop_mark pub const op_dup pub const op_proto pub const op_frame pub const op_none pub const op_newtrue pub const op_newfalse pub const op_int pub const op_binint pub const op_binint1 pub const op_binint2 pub const op_long pub const op_long1 pub const op_long4 pub const op_float pub const op_binfloat pub const op_string pub const op_binstring pub const op_short_binstring pub const op_unicode pub const op_binunicode pub const op_short_binunicode pub const op_binunicode8 pub const op_binbytes pub const op_short_binbytes pub const op_binbytes8 pub const op_bytearray8 pub const op_empty_list pub const op_list pub const op_append pub const op_appends pub const op_empty_tuple pub const op_tuple pub const op_tuple1 pub const op_tuple2 pub const op_tuple3 pub const op_empty_dict pub const op_dict pub const op_setitem pub const op_setitems pub const op_empty_set pub const op_additems pub const op_frozenset pub const op_put pub const op_binput pub const op_long_binput pub const op_memoize pub const op_get pub const op_binget pub const op_long_binget pub const op_global pub const op_stack_global pub const op_reduce pub const op_build pub const op_newobj pub const op_newobj_ex pub const op_inst pub const op_obj"><summary><span class="mod-file">consts.blood</span><span class="mod-meta mod-hide-sm">160 LOC</span><span class="mod-meta mod-hide-sm">63 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PROTOCOL_MIN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PROTOCOL_MAX</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_MARK</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_STOP</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_POP</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_POP_MARK</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_DUP</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_PROTO</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_FRAME</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_NONE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_NEWTRUE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_NEWFALSE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_INT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BININT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BININT1</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BININT2</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_LONG</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_LONG1</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_LONG4</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_FLOAT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BINFLOAT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_STRING</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BINSTRING</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_SHORT_BINSTRING</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_UNICODE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BINUNICODE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_SHORT_BINUNICODE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BINUNICODE8</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BINBYTES</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_SHORT_BINBYTES</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BINBYTES8</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BYTEARRAY8</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_EMPTY_LIST</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_LIST</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_APPEND</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_APPENDS</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_EMPTY_TUPLE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_TUPLE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_TUPLE1</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_TUPLE2</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_TUPLE3</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_EMPTY_DICT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_DICT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_SETITEM</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_SETITEMS</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_EMPTY_SET</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_ADDITEMS</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_FROZENSET</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_PUT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BINPUT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_LONG_BINPUT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_MEMOIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_GET</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BINGET</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_LONG_BINGET</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_GLOBAL</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_STACK_GLOBAL</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_REDUCE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_BUILD</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_NEWOBJ</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_NEWOBJ_EX</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_INST</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> OP_OBJ</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/python-pickle/blob/main/consts.blood" rel="noopener">View consts.blood on GitHub</a></p></div></details><details class="module-row" data-search="de.blood pub fn from_slice(data: [u8]) -&gt; value fails pub fn from_slice_with_options(data: [u8], opts: deoptions) -&gt; value fails pub struct decodestream"><summary><span class="mod-file">de.blood</span><span class="mod-meta mod-hide-sm">1640 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">2 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> DecodeStream</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> from_slice(data: [<span class="tok-type">u8</span>]) -&gt; Value <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> from_slice_with_options(data: [<span class="tok-type">u8</span>], opts: DeOptions) -&gt; Value <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/python-pickle/blob/main/de.blood" rel="noopener">View de.blood on GitHub</a></p></div></details><details class="module-row" data-search="ser.blood pub fn to_bytes_with_options(mut out: std.bytes.bytes, val: value, opts: seroptions) pub fn to_bytes(mut out: std.bytes.bytes, val: value, protocol: u8) pub fn to_vec_with_options(val: value, opts: seroptions) -&gt; vec&lt;u8&gt; fails pub fn to_vec(val: value, protocol: u8) -&gt; vec&lt;u8&gt; fails "><summary><span class="mod-file">ser.blood</span><span class="mod-meta mod-hide-sm">392 LOC</span><span class="mod-meta mod-hide-sm">0 types</span><span class="mod-meta">4 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> to_bytes_with_options(<span class="tok-kw">mut</span> out: std.bytes.<span class="tok-type">Bytes</span>, val: Value, opts: SerOptions)</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> to_bytes(<span class="tok-kw">mut</span> out: std.bytes.<span class="tok-type">Bytes</span>, val: Value, protocol: <span class="tok-type">u8</span>)</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> to_vec_with_options(val: Value, opts: SerOptions) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> to_vec(val: Value, protocol: <span class="tok-type">u8</span>) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/python-pickle/blob/main/ser.blood" rel="noopener">View ser.blood on GitHub</a></p></div></details><details class="module-row" data-search="value.blood  pub enum pickleerror pub struct deoptions pub struct seroptions pub struct dictitem pub enum value"><summary><span class="mod-file">value.blood</span><span class="mod-meta mod-hide-sm">313 LOC</span><span class="mod-meta mod-hide-sm">5 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> PickleError</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> DeOptions</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> SerOptions</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> DictItem</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> Value</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/python-pickle/blob/main/value.blood" rel="noopener">View value.blood on GitHub</a></p></div></details><details class="module-row" data-search="de_tests.blood test suite"><summary><span class="mod-file">de_tests.blood</span><span class="mod-meta mod-hide-sm">725 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/python-pickle/blob/main/de_tests.blood" rel="noopener">View de_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="ser_and_property_tests.blood test suite"><summary><span class="mod-file">ser_and_property_tests.blood</span><span class="mod-meta mod-hide-sm">433 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/python-pickle/blob/main/ser_and_property_tests.blood" rel="noopener">View ser_and_property_tests.blood on GitHub</a></p></div></details>
+      </div>
+    </section>
+
+      
+        <section class="section" id="changelog">
+          <h2>Changelog</h2>
+          <div class="prose"><p>All notable changes to <code>python_pickle</code> (<code>Blood-Libs/python-pickle</code>) will be documented in this file.</p>
+<h2 id="chg-010---2026-12-31">[0.1.0] - 2026-12-31<a class="heading-anchor" href="#chg-010---2026-12-31" aria-label="Link to section">#</a></h2>
+<h3 id="chg-added">Added<a class="heading-anchor" href="#chg-added" aria-label="Link to section">#</a></h3>
+<ul><li><strong>Opcode Constants (<code>consts.blood</code>):</strong></li><li>Full Python Pickle v0, v1, v2, v3, v4, and v5 opcode definitions (<code>PROTO</code>, <code>FRAME</code>, <code>STOP</code>, <code>MARK</code>, <code>POP</code>, <code>POP_MARK</code>, <code>DUP</code>, singletons, numeric opcodes, string/bytes/bytearray opcodes, container opcodes, memo opcodes, and guarded global/object opcodes).</li><li><strong>Value Model, Error Taxonomy &amp; Options (<code>value.blood</code>):</strong></li><li><code>Value</code> supporting <code>None</code>, <code>Bool</code>, <code>I64</code>, <code>BigInt(Vec&lt;u8&gt;)</code> (canonical minimal signed two&#x27;s-complement little-endian bytes), <code>F64</code>, <code>Bytes</code>, <code>String</code>, <code>List</code>, <code>Tuple</code>, <code>Set</code>, <code>FrozenSet</code>, and order-preserving <code>Dict(Vec&lt;DictItem&gt;)</code>.</li><li>Zero-allocation <code>@derive(Copy, Eq, Show)</code> <code>PickleError</code> (<code>UnexpectedEof</code>, <code>InvalidOpcode</code>, <code>UnsupportedProtocol</code>, <code>StackUnderflow</code>, <code>MissingMark</code>, <code>InvalidMemoIndex</code>, <code>InvalidUtf8</code>, <code>InvalidInt</code>, <code>InvalidFloat</code>, <code>RecursionLimit</code>, <code>UnsupportedGlobal</code>, <code>TrailingBytes</code>, <code>MemoryLimit</code>).</li><li>Configurable <code>DeOptions</code> (<code>max_stack</code>, <code>max_memo</code>, <code>max_items</code>, <code>max_bytes</code>, <code>max_depth</code>, <code>strict_trailing</code>, <code>decode_strings</code>, <code>allow_safe_builtins</code>) and <code>SerOptions</code>.</li><li><strong>Safe Stack-Based Pickle VM (<code>de.blood</code>):</strong></li><li>Complete Protocol 0–5 decoder (<code>from_slice</code>, <code>from_slice_with_options</code>, reusable <code>DecodeStream</code> with <code>decode_slice</code>, <code>decode_next</code>, <code>reset_memo</code>, and <code>last_protocol</code>).</li><li>Direct <code>[u8]</code> slice reading, flat value stack + <code>marks: Vec&lt;u64&gt;</code> index stack, O(1) contiguous memo table with automatic sparse <code>Map</code> fallback, and zero-copy move materialization for unshared memo slots.</li><li>Strict anti-RCE guard rejecting arbitrary globals and all object construction opcodes (<code>BUILD</code>, <code>NEWOBJ</code>, <code>NEWOBJ_EX</code>, <code>INST</code>, <code>OBJ</code>), plus full anti-pickle-bomb defenses against exponential <code>MEMOIZE</code> DAGs and self-referential cycles.</li><li><strong>Pickle Binary Serializer (<code>ser.blood</code>):</strong></li><li><code>to_vec</code>, <code>to_vec_with_options</code>, <code>to_bytes</code>, <code>to_bytes_with_options</code> supporting Protocols 2, 3, 4 (with exact 8-byte LE <code>FRAME</code> length backpatching), and 5, compact opcode selection, batched <code>APPENDS</code>/<code>SETITEMS</code>/<code>ADDITEMS</code>, and optional string memoization.</li><li><strong>Verification Suite (<code>de_tests.blood</code>, <code>ser_and_property_tests.blood</code>):</strong></li><li>39 tests covering all 6 protocols (<code>v0..v5</code>), every opcode family, shared memo DAGs &amp; late mutation, multi-object <code>DecodeStream</code>, anti-RCE rejection, exponential <code>MEMOIZE</code> pickle bombs, self-referential cycles, all anti-DoS limits, Protocol 2/3/4/5 round-trips, and <code>std.Tape</code> property-based round-trip and zero-trap fuzz suites.</li></ul></div>
+        </section>
+
+      <section class="section" id="related">
+        <h2>Related Packages</h2>
+        <p class="section-lead">Category: Data &amp; Serialization. Topics: blood, blood-lang, ml, pickle, python, pytorch, serialization, wasm32, zero-unsafe.</p>
+        <div class="related-grid"><a class="pkg-card" href="../ron/"><div class="pkg-card-top"><span class="pkg-name">ron</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Rusty Object Notation (RON) parser, 128-bit AST, extensions, compact/pretty serializer, and JSON bridge</p></a><a class="pkg-card" href="../postcard/"><div class="pkg-card-top"><span class="pkg-name">postcard</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Postcard binary wire format, ZigZag LEB128 varints, SWAR COBS framing, CRC32/CRC32C, and postcard-schema v2/v3</p></a><a class="pkg-card" href="../avro/"><div class="pkg-card-top"><span class="pkg-name">avro</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Apache Avro 1.11 schema arena, binary/JSON datum codec, schema resolution, Rabin 64-bit fingerprint, and OCF reader/writer</p></a><a class="pkg-card" href="../ion/"><div class="pkg-card-top"><span class="pkg-name">ion</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Amazon Ion 1.0 text &amp; binary serialization format (symbol tables, annotations, typed nulls, timestamps, decimals, transcoding)</p></a><a class="pkg-card" href="../capnp/"><div class="pkg-card-top"><span class="pkg-name">capnp</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">Cap&#x27;n Proto zero-copy binary wire format, packed compression, multi-segment arena reader/builder, and canonicalizer</p></a><a class="pkg-card" href="../flexbuffers/"><div class="pkg-card-top"><span class="pkg-name">flexbuffers</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">Google FlexBuffers schema-less zero-copy binary reader, key-deduplicating builder, and JSON bridge</p></a></div>
+        <nav class="pager" aria-label="Adjacent packages"><a href="../ogg-container/"><span class="pager-dir">Previous package</span><span class="pager-name">ogg-container</span></a><a class="next" href="../npy-tensor/"><span class="pager-dir">Next package</span><span class="pager-name">npy-tensor</span></a></nav>
+      </section>
+    </div>
+    
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Blood-Libs</strong>: pure Blood (<span class="mono">caps: []</span>, 0 unsafe, freestanding <span class="mono">wasm32-unknown-unknown</span>) libraries.
+        <br>Updated 2027-01-01. Package license: MIT.
+      </div>
+      <div class="footer-links">
+        <a href="../">Catalog</a>
+        <a href="../benchmarks/" >Benchmarks</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/Blood-Libs" rel="noopener">GitHub Org</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js" defer></script>
+</body>
+</html>

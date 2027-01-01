@@ -1,0 +1,25 @@
+# python-pickle (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) safe stack-machine Python Pickle v0-v5 decoder & v2-v5 serializer with zero-copy move materialization, anti-RCE & anti-pickle-bomb DoS guards
+
+- Version: v0.1.0
+- Package name: python_pickle
+- Install: `blood pkg add github:Blood-Libs/python-pickle@v0.1.0 --name python_pickle`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Data & Serialization
+- Repository: https://github.com/Blood-Libs/python-pickle
+- Docs: https://blood-libs.github.io/python-pickle/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.768 ms vs Rust 1.585 ms (2.06x Rust/Blood)
+- WASM32: Blood 1.356 ms vs Rust 2.067 ms
+- Native ELF: Blood 244.2 KiB vs Rust 488.1 KiB (-50%)
+- Peak RSS: Blood 1904 KiB vs Rust 2496 KiB (-24%)
+
+## Modules (4 source files, 3663 LOC, 6 pub fn)
+- `consts.blood` (160 LOC, 0 pub fn, 63 pub types)
+- `de.blood` (1640 LOC, 2 pub fn, 1 pub types)
+- `ser.blood` (392 LOC, 4 pub fn, 0 pub types)
+- `value.blood` (313 LOC, 0 pub fn, 5 pub types)
